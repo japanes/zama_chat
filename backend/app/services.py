@@ -1,6 +1,7 @@
 """Process-wide services: one engine, one httpx client, one LLM client.
 
-AI_PROVIDER (settings) picks the LLM backend: the Vercel AI Gateway or OpenAI directly.
+AI_PROVIDER (settings) picks the LLM backend and the main decider: the Vercel AI Gateway
+with Jev, or OpenAI directly with the OpenAI Decisions API.
 
 Created once in the API lifespan, the worker and the CLI. Tests build it with a
 ManualClock and fake backends.
@@ -23,6 +24,7 @@ from app.db.models import ChannelKind
 from app.db.session import make_engine, make_sessionmaker
 from app.decisions.jev_decider import JevDecider
 from app.decisions.llm_decider import LLMDecider
+from app.decisions.openai_decider import OpenAIDecisionsDecider
 from app.decisions.policy import DecisionPolicy
 from app.llm.gateway_catalog import GatewayCatalog
 from app.llm.openai_client import GATEWAY_OPENAI_PREFIX, ChatBackend, make_backend
@@ -88,9 +90,11 @@ class Services:
         )
         # Graph API client: account connection, token refresh (channels/instagram)
         services.extra["instagram"] = instagram
-        # Jev answers route / filter questions; unsure answers and Jev failures go to the
-        # LLM role `decide` (docs/04 §5 «Jev»)
-        services.extra["decider"] = JevDecider(
+        # Jev (AI_PROVIDER=openai: the OpenAI Decisions API in its place) answers route /
+        # filter questions; unsure answers and failures go to the LLM role `decide`
+        # (docs/04 §5 «Jev»)
+        decider = OpenAIDecisionsDecider if settings.ai_provider == "openai" else JevDecider
+        services.extra["decider"] = decider(
             http, settings, fallback=LLMDecider(llm), policy=DecisionPolicy()
         )
         # admin sign-in emails; None without SMTP_HOST (dev: MAGIC_LINK_DEV_ECHO)

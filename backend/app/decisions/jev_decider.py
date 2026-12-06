@@ -22,6 +22,9 @@ Per question the policy (decisions/policy.py, rules from the admin) says:
 LLM confidence is not calibrated: the thresholds apply to Jev answers only.
 
 The Gateway key is sent in the header only; it never reaches logs or rows.
+
+What is Jev-specific (the request, the reply) sits in request_body / read_reply / parse:
+openai_decider.py replaces just these to put the OpenAI Decisions API in Jev's place.
 """
 
 import asyncio
@@ -69,6 +72,17 @@ class JevCall:
     @property
     def retryable(self) -> bool:
         return self.status == 0 or self.status >= 500 or self.status in RETRY_STATUSES
+
+
+@dataclass
+class Reply:
+    """A successful call: the raw answer per question key and what the call cost."""
+
+    answers: dict[str, Any] = field(default_factory=dict)
+    tokens_in: int = 0
+    tokens_out: int = 0
+    cost: Decimal = Decimal(0)
+    generation_id: str | None = None
 
 
 @dataclass
@@ -149,6 +163,22 @@ class JevDecider:
             },
         }
 
+    def read_reply(self, data: dict[str, Any], questions: list[Question]) -> Reply:
+        usage = data.get("usage") or {}
+        gateway = (data.get("providerMetadata") or {}).get("gateway") or {}
+        answers = data.get("answers")
+        return Reply(
+            answers=answers if isinstance(answers, dict) else {},
+            tokens_in=_tokens(usage, "inputTokens", "input_tokens", "prompt_tokens"),
+            tokens_out=_tokens(usage, "outputTokens", "output_tokens", "completion_tokens"),
+            cost=_cost(gateway.get("cost")),
+            generation_id=gateway.get("generationId"),
+        )
+
+    def parse(self, question: Question, raw: dict[str, Any]) -> tuple[Any, float, dict]:
+        """(value, confidence, probabilities) of one raw answer, as parse_answer."""
+        return parse_answer(raw)
+
     async def _post(self, body: dict[str, Any]) -> JevCall:
         headers = {"Authorization": f"Bearer {self._api_key.get_secret_value()}"}
         started = time.monotonic()
@@ -206,40 +236,31 @@ class JevDecider:
         call = await self.evaluate(state, questions)
         batch = JevBatch(questions)
         batch_id = uuid.uuid4()
-        usage = call.data.get("usage") or {} if call.ok else {}
-        gateway = (
-            ((call.data.get("providerMetadata") or {}).get("gateway") or {}) if call.ok else {}
-        )
-        generation_id = gateway.get("generationId")
-        cost = _cost(gateway.get("cost"))
-        answers = call.data.get("answers") or {} if call.ok else {}
+        reply = self.read_reply(call.data, questions) if call.ok else Reply()
         if call.ok:
             log.info(
                 "jev.answered",
+                model=self.model,
                 questions=len(questions),
                 latency_ms=call.latency_ms,
-                cost=str(cost),
-                generation_id=generation_id,
+                cost=str(reply.cost),
+                generation_id=reply.generation_id,
             )
         for index, question in enumerate(questions):
             first = index == 0
             usage_fields = {
                 "latency_ms": call.latency_ms,
-                "tokens_in": _tokens(usage, "inputTokens", "input_tokens", "prompt_tokens")
-                if first
-                else 0,
-                "tokens_out": _tokens(usage, "outputTokens", "output_tokens", "completion_tokens")
-                if first
-                else 0,
-                "cost": cost if first else Decimal(0),
-                "generation_id": generation_id,
+                "tokens_in": reply.tokens_in if first else 0,
+                "tokens_out": reply.tokens_out if first else 0,
+                "cost": reply.cost if first else Decimal(0),
+                "generation_id": reply.generation_id,
             }
-            raw = answers.get(question.key)
+            raw = reply.answers.get(question.key)
             answer = None
             error = call.error or None
             if call.ok:
                 value, confidence, probabilities = (
-                    parse_answer(raw) if isinstance(raw, dict) else (None, 0.0, {})
+                    self.parse(question, raw) if isinstance(raw, dict) else (None, 0.0, {})
                 )
                 value = question.coerce(value) if value is not None else None
                 if value is None:

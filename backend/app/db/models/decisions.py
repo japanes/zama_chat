@@ -22,6 +22,8 @@ class DecisionType(StrEnum):
 
 
 class DecisionProvider(StrEnum):
+    # the main classifier: Jev, or the OpenAI Decisions API in its place
+    # (AI_PROVIDER=openai); the row's model says which one
     JEV = "jev"
     LLM = "llm"
     FAKE = "fake"

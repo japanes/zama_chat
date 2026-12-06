@@ -99,6 +99,11 @@ MODEL_REPLY=openai/gpt-6-luna EFFORT=low make eval   # другая модель
 заведена (`zama models add`). Перед первым прогоном: `make seed` (промпты) и модели на
 ролях.
 
+С `AI_PROVIDER=openai` на месте Jev работает OpenAI Decisions API (`gpt-6-luna`,
+`decisions/openai_decider.py`): правила, пороги и запасная LLM те же, в журнале
+provider остаётся `jev`, модель — `gpt-6-luna`. Пороги, подобранные для Jev, под
+Decisions надо перепроверить через `shadow`.
+
 Подбор порога:
 1. Админка → «Решения» → «Правила»: правило `*`, режим `shadow`. Неделю копится журнал.
 2. Открыть вопрос, двигать порог в симуляторе: выше порога точность Jev должна быть
