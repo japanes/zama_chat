@@ -86,10 +86,16 @@ def parse_catalog_entry(entry: dict[str, Any]) -> CatalogModel:
 
 
 class GatewayCatalog:
-    def __init__(self, http: httpx.AsyncClient, base_url: str, api_key: str) -> None:
+    """`prefix`: only models whose name starts with it (AI_PROVIDER=openai: "openai/" —
+    the others cannot be called without the Gateway)."""
+
+    def __init__(
+        self, http: httpx.AsyncClient, base_url: str, api_key: str, *, prefix: str = ""
+    ) -> None:
         self.http = http
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
+        self.prefix = prefix
 
     async def list_models(self, kind: str | None = None) -> list[CatalogModel]:
         try:
@@ -101,7 +107,11 @@ class GatewayCatalog:
             resp.raise_for_status()
         except httpx.HTTPError as exc:
             raise AppError("models.catalog_unavailable", {"error": type(exc).__name__}) from exc
-        models = [parse_catalog_entry(e) for e in resp.json().get("data") or [] if e.get("id")]
+        models = [
+            parse_catalog_entry(e)
+            for e in resp.json().get("data") or []
+            if e.get("id") and str(e["id"]).startswith(self.prefix)
+        ]
         if kind:
             models = [m for m in models if m.kind == kind]
         return sorted(models, key=lambda m: m.name)

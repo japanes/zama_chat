@@ -1,14 +1,23 @@
-"""Thin client over the official `openai` SDK pointed at the Vercel AI Gateway
-(base_url is a setting: switching to OpenAI directly needs no code change).
+"""Thin client over the official `openai` SDK.
+
+- OpenAIGatewayBackend: the Vercel AI Gateway (AI_PROVIDER=gateway);
+- OpenAIDirectBackend: OpenAI itself (AI_PROVIDER=openai). Requests are built in the
+  Gateway form, so it rewrites them: `openai/gpt-…` → `gpt-…`, `reasoning.effort` →
+  `reasoning_effort`, no `providerOptions`, `max_tokens` → `max_completion_tokens`.
+  A model of another provider (anthropic/…) fails as a bad request: the role's fallback
+  model is tried next.
 
 `ChatBackend` is the seam tests replace with a fake: it takes a plain request and
 returns the raw response dict.
 """
 
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 import httpx
 from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpenAI
+
+if TYPE_CHECKING:
+    from app.settings import Settings
 
 
 class LLMTransportError(Exception):
@@ -76,6 +85,52 @@ class OpenAIGatewayBackend:
 
     async def close(self) -> None:
         await self.client.close()
+
+
+GATEWAY_OPENAI_PREFIX = "openai/"
+
+
+def openai_model(name: str) -> str:
+    """A Gateway model name → the OpenAI one: openai/gpt-6-luna → gpt-6-luna."""
+    if name.startswith(GATEWAY_OPENAI_PREFIX):
+        return name.removeprefix(GATEWAY_OPENAI_PREFIX)
+    if "/" in name:
+        raise LLMRequestError(f"{name}: with AI_PROVIDER=openai only openai/… models work")
+    return name
+
+
+def to_openai_request(request: dict[str, Any]) -> dict[str, Any]:
+    """A request in the Gateway form → the same request for OpenAI directly."""
+    request = dict(request)
+    request.pop("providerOptions", None)
+    request["model"] = openai_model(request["model"])
+    reasoning = request.pop("reasoning", None)
+    if isinstance(reasoning, dict) and reasoning.get("effort"):
+        request["reasoning_effort"] = reasoning["effort"]
+    if "max_tokens" in request:
+        request["max_completion_tokens"] = request.pop("max_tokens")
+    return request
+
+
+class OpenAIDirectBackend(OpenAIGatewayBackend):
+    """OpenAI without the Gateway; the cost of a call is counted by the model prices in
+    the DB (OpenAI does not return it)."""
+
+    async def chat(self, request: dict[str, Any], *, timeout: float) -> dict[str, Any]:
+        return await super().chat(to_openai_request(request), timeout=timeout)
+
+    async def embed(self, model: str, inputs: list[str], *, timeout: float) -> dict[str, Any]:
+        return await super().embed(openai_model(model), inputs, timeout=timeout)
+
+
+def make_backend(settings: "Settings") -> OpenAIGatewayBackend:
+    if settings.ai_provider == "openai":
+        return OpenAIDirectBackend(
+            settings.openai_base_url, settings.openai_api_key.get_secret_value()
+        )
+    return OpenAIGatewayBackend(
+        settings.ai_gateway_url, settings.ai_gateway_api_key.get_secret_value()
+    )
 
 
 def _error_message(exc: APIStatusError) -> str:

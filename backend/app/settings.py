@@ -1,6 +1,7 @@
 """Process settings from env / project-root .env.
 
-Only single external things live here (Gateway URL and key, Jev model name, DB URL).
+Only single external things live here (which AI provider, its URL and key, the Jev model
+name, DB URL).
 Everything people choose between and change often (LLM models, prices, which model
 serves which role) is data in the DB, edited from the admin.
 """
@@ -30,7 +31,14 @@ class Settings(BaseSettings):
     test_database_url: str = "postgresql+asyncpg://zama:zama@localhost:5442/zama_test"
     db_pool_size: int = 10
 
-    # Vercel AI Gateway (LLM via OpenAI-compatible API + Jev via /v1/evaluate)
+    # Where the LLM calls and the decisions go:
+    # gateway — Vercel AI Gateway: LLM and embeddings, decisions by Jev (/v1/evaluate);
+    # openai — OpenAI directly: LLM and embeddings, decisions by the OpenAI Decisions API
+    # (Jev is only on the Gateway). Model names stay in the Gateway form (openai/gpt-…).
+    ai_provider: Literal["gateway", "openai"] = "gateway"
+
+    # Vercel AI Gateway (LLM via OpenAI-compatible API + Jev via /v1/evaluate). The model
+    # catalog of the admin is the Gateway's in both modes (a public list, no key needed).
     ai_gateway_api_key: SecretStr = SecretStr("")
     ai_gateway_url: str = "https://ai-gateway.vercel.sh/v1"
     jev_model: str = "typesafe-ai/jev"
@@ -38,6 +46,12 @@ class Settings(BaseSettings):
     # whether requests with zeroDataRetention=true are accepted at all.
     jev_zero_data_retention: bool = True
     jev_timeout_s: float = 20.0
+
+    # OpenAI directly (AI_PROVIDER=openai)
+    openai_api_key: SecretStr = SecretStr("")
+    openai_base_url: str = "https://api.openai.com/v1"
+    openai_decisions_model: str = "gpt-6-luna"
+    openai_decisions_timeout_s: float = 20.0
 
     # Fernet key for tokens / secrets stored in the DB
     secret_key: SecretStr = SecretStr("")

@@ -1,5 +1,7 @@
 """Process-wide services: one engine, one httpx client, one LLM client.
 
+AI_PROVIDER (settings) picks the LLM backend: the Vercel AI Gateway or OpenAI directly.
+
 Created once in the API lifespan, the worker and the CLI. Tests build it with a
 ManualClock and fake backends.
 """
@@ -23,7 +25,7 @@ from app.decisions.jev_decider import JevDecider
 from app.decisions.llm_decider import LLMDecider
 from app.decisions.policy import DecisionPolicy
 from app.llm.gateway_catalog import GatewayCatalog
-from app.llm.openai_client import ChatBackend, OpenAIGatewayBackend
+from app.llm.openai_client import GATEWAY_OPENAI_PREFIX, ChatBackend, make_backend
 from app.llm.service import LLMService
 from app.search.base import make_search_clients
 from app.settings import Settings, get_settings
@@ -60,8 +62,7 @@ class Services:
         engine = make_engine(settings, database_url)
         sm = make_sessionmaker(engine)
         http = http or httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=10.0))
-        api_key = settings.ai_gateway_api_key.get_secret_value()
-        backend = backend or OpenAIGatewayBackend(settings.ai_gateway_url, api_key)
+        backend = backend or make_backend(settings)
         llm = LLMService(sm, backend, clock, retry_delay_s=llm_retry_delay_s)
         crypto = Crypto(settings.secret_key.get_secret_value())
         instagram = InstagramClient(http, settings)
@@ -73,7 +74,12 @@ class Services:
             http=http,
             backend=backend,
             llm=llm,
-            catalog=GatewayCatalog(http, settings.ai_gateway_url, api_key),
+            catalog=GatewayCatalog(
+                http,
+                settings.ai_gateway_url,
+                settings.ai_gateway_api_key.get_secret_value(),
+                prefix=GATEWAY_OPENAI_PREFIX if settings.ai_provider == "openai" else "",
+            ),
             crypto=crypto,
             channels={
                 ChannelKind.HTTP: HttpChannel(),
