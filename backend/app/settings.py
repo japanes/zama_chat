@@ -123,6 +123,10 @@ class Settings(BaseSettings):
     leadgen_url: str = ""
     leadgen_control_token: SecretStr = SecretStr("")
     leadgen_timeout_s: float = 20.0
+    # Voice in that chat: OpenAI's transcription (Whisper) by its own key — revoked without
+    # touching the bot, its costs show apart (OPENAI_BASE_URL is shared). Empty key → no voice.
+    leadgen_openai_api_key: SecretStr = SecretStr("")
+    leadgen_transcribe_model: str = "whisper-1"
 
     @property
     def is_dev(self) -> bool:

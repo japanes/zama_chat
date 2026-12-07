@@ -10,6 +10,8 @@ its control API. Who the person is (`actor`) lead_gen says itself; whether they 
 command it checks on each call.
 """
 
+import base64
+import binascii
 import hmac
 import uuid
 from typing import Annotated, Any, Literal
@@ -18,8 +20,8 @@ from fastapi import APIRouter, Depends, Header
 from pydantic import BaseModel, Field, model_validator
 
 from app.api.deps import ServicesDep
-from app.errors import Unauthorized
-from app.leadgen import flow
+from app.errors import AppError, Unauthorized
+from app.leadgen import flow, voice
 from app.services import Services
 
 router = APIRouter(prefix="/v1/leadgen", tags=["leadgen"])
@@ -69,6 +71,13 @@ class ButtonIn(BaseModel):
     action: str = Field(pattern=r"^(undo|yes|no|back|keep|pick:[1-9])$")  # pick:N — of a list
 
 
+class VoiceIn(BaseModel):
+    actor: Actor
+    audio: str = Field(min_length=1, max_length=voice.MAX_BYTES * 4 // 3 + 4)  # base64
+    mime: str = Field(min_length=1, max_length=100)  # what the browser recorded
+    seconds: float | None = Field(default=None, ge=0)
+
+
 class HistoryIn(BaseModel):
     actor: Actor
     limit: int = Field(default=50, ge=1, le=200)
@@ -80,6 +89,7 @@ class MessageOut(BaseModel):
     text: str
     buttons: list[dict[str, str]]
     links: list[dict[str, str]]
+    voice: bool
     at: str
 
 
@@ -95,6 +105,16 @@ async def message(body: MessageIn, services: CallerDep) -> dict[str, Any]:
 @router.post("/button", response_model=MessagesOut)
 async def button(body: ButtonIn, services: CallerDep) -> dict[str, Any]:
     messages = await flow.on_button(services, body.actor.to_dict(), body.message_id, body.action)
+    return {"messages": messages}
+
+
+@router.post("/voice", response_model=MessagesOut)
+async def voice_message(body: VoiceIn, services: CallerDep) -> dict[str, Any]:
+    try:
+        audio = base64.b64decode(body.audio, validate=True)
+    except (binascii.Error, ValueError):
+        raise AppError("leadgen.bad_audio", status=422) from None
+    messages = await flow.on_voice(services, body.actor.to_dict(), audio, body.mime, body.seconds)
     return {"messages": messages}
 
 

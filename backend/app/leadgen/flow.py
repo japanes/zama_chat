@@ -19,7 +19,9 @@ bot's reply, both kept in the dialog.
 - «де подивитись…» gets links to the admin pages that show it (lead_gen's catalog lists
   them); a setting the chat can not change gets the link to its page too;
 - the numbers of the work («скільки відправили за тиждень?») come from lead_gen's
-  /report only when asked; a change or a return shows no numbers.
+  /report only when asked; a change or a return shows no numbers;
+- a voice message becomes text (voice.py) and goes the way of a typed one; the person's
+  message keeps the words with the «voice» mark.
 """
 
 import re
@@ -37,7 +39,7 @@ from app.db.base import new_id
 from app.db.models import LeadgenDialog, LeadgenMessage
 from app.decisions.engine import DecisionsUnavailable
 from app.errors import AppError, NotFound
-from app.leadgen import texts
+from app.leadgen import texts, voice
 from app.leadgen.client import LeadgenClient, LeadgenError
 from app.leadgen.understand import ALL, Catalog, Command, Plan, plan, understand
 from app.logging import get_logger
@@ -123,6 +125,7 @@ def message_out(m: LeadgenMessage) -> dict[str, Any]:
         "text": m.text,
         "buttons": data.get("buttons") or [],
         "links": data.get("links") or [],
+        "voice": bool(data.get("voice")),
         "at": m.created_at.isoformat(),
     }
 
@@ -135,6 +138,34 @@ async def on_message(
 ) -> list[dict[str, Any]]:
     text = text.strip()[:MESSAGE_LIMIT]
     return await _turn(services, actor, text, lambda turn: _respond(turn, text))
+
+
+async def on_voice(
+    services: "Services", actor: dict[str, Any], audio: bytes, mime: str, seconds: float | None
+) -> list[dict[str, Any]]:
+    """Who may is asked before the words are got: the transcription is not paid for a
+    stranger (lead_gen's catalog answers 403 to one, and the reply says so)."""
+    client = LeadgenClient(services)  # leadgen.off before anything is written
+    failure: Reply | Exception | None = None
+    text = ""
+    try:
+        await client.catalog(actor, actor_key(actor))
+        text = (await voice.transcribe(services, audio, mime, seconds))[:MESSAGE_LIMIT]
+    except voice.VoiceError as exc:
+        failure = Reply(exc.text)
+    except (LeadgenError, AppError) as exc:
+        failure = exc  # the turn answers it as it does for a typed message
+    if failure is None and not text:
+        failure = Reply(texts.VOICE_EMPTY)
+    if failure is None:
+        return await _turn(services, actor, text, lambda turn: _respond(turn, text), voice=True)
+
+    async def failed(_: Turn) -> Reply:
+        if isinstance(failure, Reply):
+            return failure
+        raise failure
+
+    return await _turn(services, actor, texts.VOICE, failed, voice=True)
 
 
 async def on_button(
@@ -183,12 +214,15 @@ async def _turn(
     actor: dict[str, Any],
     text: str,
     respond: Callable[[Turn], Awaitable[Reply]],
+    *,
+    voice: bool = False,
 ) -> list[dict[str, Any]]:
     client = LeadgenClient(services)  # leadgen.off before anything is written
     async with services.sm() as session, session.begin():
         dialog = await _dialog(session, actor)
         recent = await _recent(session, dialog.id, DIALOG_MESSAGES)
-        asked = LeadgenMessage(id=new_id(), dialog_id=dialog.id, role=USER, text=text, data={})
+        said = {"voice": True} if voice else {}
+        asked = LeadgenMessage(id=new_id(), dialog_id=dialog.id, role=USER, text=text, data=said)
         session.add(asked)
         dialog_id, state = dialog.id, dict(dialog.state or {})
     turn = Turn(services, client, actor, dialog_id, state, recent, new_id())
