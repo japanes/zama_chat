@@ -1,0 +1,130 @@
+"""The bot's words in the lead_gen chat (Ukrainian, like lead_gen's admin)."""
+
+from typing import Any
+
+NAMES_SHOWN = 10
+
+
+def _names(names: list[str]) -> str:
+    shown = [f"«{n}»" for n in names[:NAMES_SHOWN]]
+    more = len(names) - len(shown)
+    return ", ".join(shown) + (f" і ще {more}" if more > 0 else "")
+
+
+def which_setting(labels: list[str]) -> str:
+    if len(labels) == 1:
+        return f"Ви про «{labels[0]}»? Напишіть точніше, що змінити чи показати."
+    return f"Яке саме налаштування: {_names(labels)}?"
+
+
+def for_whom(label: str, target: str, names: list[str]) -> str:
+    if not names:
+        return f"Для «{label}» потрібен запис «{target}», а їх ще немає."
+    return f"Для кого змінити «{label}»? {target.capitalize()}: {_names(names)}. Або «всім»."
+
+
+def which_record(said: str, names: list[str]) -> str:
+    if not names:
+        return f"Кого ви маєте на увазі під «{said}»?"
+    return f"Кого саме: {_names(names)}?"
+
+
+def no_record(target: str, said: str, names: list[str]) -> str:
+    text = f"Не знайшов {target} «{said}»."
+    return f"{text} Є: {_names(names)}." if names else text
+
+
+def which_part(field: dict[str, Any], labels: list[str]) -> str:
+    what = field.get("part_label") or "частину"
+    if labels:
+        return f"Який {what} для «{field['label']}»: {_names(labels)}? Або «усі»."
+    return f"Який {what} для «{field['label']}»?"
+
+
+def which_value(field: dict[str, Any]) -> str:
+    options = [o["label"] for o in field.get("options") or []]
+    if options and field.get("kind") in ("choice", "multi"):
+        return f"Яке нове значення для «{field['label']}»: {_names(options)}?"
+    return f"Яке нове значення для «{field['label']}»?"
+
+
+def unavailable(words: list[str]) -> str:
+    said = ", ".join(f"«{w}»" for w in words if w)
+    what = f"Це ({said})" if said else "Це"
+    return f"{what} через чат змінити чи показати не можна. Це можна зробити в адмінці."
+
+
+def line(r: dict[str, Any]) -> str:
+    """«• label · record · part: old → new» of one result of lead_gen's apply."""
+    where = [r["label"]]
+    if r.get("object"):
+        where.append(r["object"]["name"])
+    if r.get("part_label"):
+        where.append(r["part_label"])
+    head = " · ".join(where)
+    if r.get("changed", True):
+        return f"• {head}: {r['shown_old']} → {r['shown_new']}"
+    return f"• {head}: вже {r['shown_new']}"
+
+
+def applied(results: list[dict[str, Any]]) -> str:
+    return "Змінено:\n" + "\n".join(line(r) for r in results)
+
+
+def unchanged(results: list[dict[str, Any]]) -> str:
+    return "Вже так, нічого не змінено:\n" + "\n".join(line(r) for r in results)
+
+
+def undone(results: list[dict[str, Any]]) -> str:
+    return "Повернуто як було:\n" + "\n".join(line(r) for r in results)
+
+
+def confirm(texts: list[str]) -> str:
+    return "\n".join(texts) + "\nТак чи ні?"
+
+
+def errors(items: list[dict[str, Any]], title: str = "Не змінено") -> str:
+    lines = [f"• {e['text']}" for e in items if e.get("text")]
+    return f"{title}:\n" + "\n".join(lines) if lines else f"{title}."
+
+
+def value_line(v: dict[str, Any]) -> str:
+    where = [v["object"]["name"]] if v.get("object") else []
+    if v.get("part_label"):
+        where.append(v["part_label"])
+    head = " · ".join(where)
+    shown = v["shown"]
+    if v.get("effective") and v["effective"] != shown:
+        shown = f"{shown} (діє: {v['effective']})"
+    return f"• {head}: {shown}" if head else f"• {shown}"
+
+
+def read(data: dict[str, Any]) -> str:
+    values = data.get("values") or []
+    label = data.get("label") or ""
+    if not values:
+        return f"«{label}»: немає жодного запису."
+    if len(values) == 1 and not values[0].get("object") and not values[0].get("part_label"):
+        return f"«{label}»: {value_line(values[0])[2:]}"
+    shown = {(v["shown"], v.get("effective")) for v in values}
+    if len(values) > 1 and len(shown) == 1:
+        return (
+            f"«{label}» у всіх: {value_line({**values[0], 'object': None, 'part_label': ''})[2:]}"
+        )
+    return f"«{label}»:\n" + "\n".join(value_line(v) for v in values)
+
+
+CANCELLED = "Скасовано, нічого не змінено."
+NOTHING_TO_CONFIRM = "Немає питання, на яке відповісти «так» чи «ні». Що зробити?"
+NOTHING_TO_UNDO = "Немає змін, які можна скасувати в цій розмові."
+UNDO_DONE_ALREADY = "Цю зміну вже скасовано."
+MODEL_DOWN = "Модель зараз недоступна, спробуйте за хвилину."
+LEADGEN_DOWN = "Лідген зараз недоступний, спробуйте за хвилину."
+NOT_UNDERSTOOD = "Не зрозумів. Напишіть, яке налаштування показати чи змінити."
+SCHEDULED_LATER = "Зміни на майбутні дні ще не вмію: напишіть, що змінити зараз."
+WHERE_LATER = "Де що дивитись, підкажу трохи згодом; поки що — в меню адмінки."
+REPORT_LATER = "Звіти через чат ще не вмію; поки що — в адмінці."
+UNDO_BUTTON = "Скасувати"
+YES = "Так"
+NO = "Ні"
+OPEN_ADMIN = "Відкрити в адмінці"

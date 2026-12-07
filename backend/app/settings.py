@@ -118,6 +118,12 @@ class Settings(BaseSettings):
     receipt_max_mb: float = 10.0
     receipt_fetch_private: bool = False
 
+    # Control of lead_gen from its chat (app/leadgen): empty URL → off. One token both ways:
+    # zama → lead_gen (/api/control, its CHAT_CONTROL_TOKEN) and lead_gen → zama (/v1/leadgen)
+    leadgen_url: str = ""
+    leadgen_control_token: SecretStr = SecretStr("")
+    leadgen_timeout_s: float = 20.0
+
     @property
     def is_dev(self) -> bool:
         return self.env != "prod"

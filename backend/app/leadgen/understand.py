@@ -1,0 +1,479 @@
+"""A message → what the person wants from lead_gen's settings.
+
+The LLM (`extract`, prompt `leadgen_command`) reads the message with the dialog and the
+catalog: the kind of the command and its items (setting, record, part, value, days). The
+decisions (`leadgen:*`) check the setting, the record and the part it named against the
+catalog; an unsure answer makes the bot ask. Without a rule of its own a `leadgen:*`
+question is asked with the threshold 0.7 and below it the bot asks (ask_client).
+
+What can not be done without the person (no record named for a change, two records fit,
+no value) comes back as a question for them (`Plan.ask`); the next message is understood
+again with the dialog, so the command and the answer are read together.
+"""
+
+import json
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+from app.db.models import BelowAction, DecisionType, LlmRole
+from app.decisions.engine import DecideContext, DecisionSet, Question, run_decisions
+from app.decisions.limits import MAX_CHOICE_OPTIONS
+from app.decisions.policy import DecisionPolicy, Rule, load_policy
+from app.leadgen import texts
+from app.prompts.builtin import LEADGEN_COMMAND, LEADGEN_COMMAND_KEY
+from app.prompts.render import render_json, to_text
+from app.prompts.store import PromptText, load_prompts
+
+if TYPE_CHECKING:
+    from app.services import Services
+
+KINDS = ("change", "read", "undo", "where", "report", "yes", "no", "other")
+# kinds whose items name settings of the catalog
+SETTING_KINDS = ("change", "read", "undo")
+ITEM_PROPS = ("setting", "who", "part", "value", "from", "until")
+ALL = "*"
+NONE = "none"
+DIALOG_MESSAGES = 8
+RECORDS_PER_KIND = 100
+OPTIONS_PER_SETTING = 60
+THRESHOLD = 0.7
+
+DEFAULT_PROMPT = PromptText(LEADGEN_COMMAND_KEY, 0, to_text(LEADGEN_COMMAND))
+
+SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "kind": {"type": "string", "enum": list(KINDS)},
+        "items": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {p: {"type": "string"} for p in ITEM_PROPS},
+                "required": list(ITEM_PROPS),
+                "additionalProperties": False,
+            },
+        },
+        "reply": {"type": "string"},
+    },
+    "required": ["kind", "items", "reply"],
+    "additionalProperties": False,
+}
+
+
+@dataclass
+class Item:
+    """One item of a command as the LLM read it: the person's words, not ids yet."""
+
+    setting: str = ""
+    who: str = ""
+    part: str = ""
+    value: str = ""
+    start: str = ""
+    until: str = ""
+
+    @classmethod
+    def of(cls, raw: Any) -> "Item":
+        raw = raw if isinstance(raw, dict) else {}
+
+        def text(name: str) -> str:
+            value = raw.get(name)
+            if value is None:
+                return ""
+            if not isinstance(value, str):  # a model without structured output
+                value = json.dumps(value, ensure_ascii=False)
+            return value.strip()
+
+        return cls(
+            text("setting"),
+            text("who"),
+            text("part"),
+            text("value"),
+            text("from"),
+            text("until"),
+        )
+
+    def to_dict(self) -> dict[str, str]:
+        return {
+            "setting": self.setting,
+            "who": self.who,
+            "part": self.part,
+            "value": self.value,
+            "from": self.start,
+            "until": self.until,
+        }
+
+
+@dataclass
+class Command:
+    kind: str
+    items: list[Item] = field(default_factory=list)
+    reply: str = ""
+
+    @classmethod
+    def of(cls, raw: Any) -> "Command":
+        raw = raw if isinstance(raw, dict) else {}
+        kind = raw.get("kind") if raw.get("kind") in KINDS else "other"
+        items = raw.get("items") if isinstance(raw.get("items"), list) else []
+        reply = raw.get("reply") if isinstance(raw.get("reply"), str) else ""
+        return cls(kind, [Item.of(i) for i in items], reply.strip())
+
+
+@dataclass
+class Plan:
+    """One item of a command in lead_gen's terms. `objects`: ids; [ALL] — every record;
+    [] — the setting has no records, or none was named (read: all of them). `part`: a
+    code or the person's words (lead_gen matches them); ALL — every part; None — none
+    named (read: all of them)."""
+
+    field: dict[str, Any]
+    objects: list[Any]
+    part: str | None
+    value: Any
+    start: str = ""
+    until: str = ""
+
+
+@dataclass
+class Understood:
+    command: Command
+    plans: list[Plan] = field(default_factory=list)
+    ask: str = ""  # a question for the person instead of doing anything
+    unavailable: list[str] = field(default_factory=list)  # the person's words for a setting
+
+
+class Catalog:
+    """lead_gen's catalog (POST /api/control/catalog) with lookups."""
+
+    def __init__(self, data: dict[str, Any]):
+        self.data = data
+        self.fields: dict[str, dict[str, Any]] = {f["key"]: f for f in data.get("fields") or []}
+        self.targets: dict[str, dict[str, Any]] = {t["code"]: t for t in data.get("targets") or []}
+        self.today: str = data.get("today") or ""
+        self.admin_url: str = data.get("admin_url") or ""
+
+    def target(self, field: dict[str, Any]) -> dict[str, Any] | None:
+        return self.targets.get(field.get("target") or "")
+
+    def objects(self, field: dict[str, Any]) -> list[dict[str, Any]]:
+        target = self.target(field)
+        return list(target.get("objects") or []) if target else []
+
+    def settings_view(self) -> list[dict[str, Any]]:
+        """The settings as the LLM sees them: short, no urls."""
+        out = []
+        for f in self.fields.values():
+            entry: dict[str, Any] = {"key": f["key"], "label": f["label"], "kind": f["kind"]}
+            target = self.target(f)
+            if target:
+                entry["record"] = target["label"]
+            if f.get("parts"):
+                entry["parts"] = [p["label"] for p in f["parts"]]
+            elif f.get("part_label"):
+                entry["parts"] = f["part_label"]
+            if f.get("options"):
+                entry["options"] = [
+                    {"value": o["value"], "label": o["label"]}
+                    for o in f["options"][:OPTIONS_PER_SETTING]
+                ]
+            if f.get("nullable") and f.get("null_text"):
+                entry["empty"] = f["null_text"]
+            if f.get("help"):
+                entry["help"] = f["help"]
+            out.append(entry)
+        return out
+
+    def records_view(self) -> dict[str, list[str]]:
+        return {
+            t["label"]: [o["name"] for o in (t.get("objects") or [])[:RECORDS_PER_KIND]]
+            for t in self.targets.values()
+        }
+
+    def criterion(self, f: dict[str, Any]) -> str:
+        target = self.target(f)
+        text = f["label"] + (f" — {target['label']}" if target else "")
+        return f"{text}. {f['help']}" if f.get("help") else text
+
+
+async def understand(
+    services: "Services", catalog: Catalog, dialog: list[dict[str, str]], text: str
+) -> Command:
+    """The message → the command, as the LLM read it."""
+    prompts = await load_prompts(services.sm, None, [LEADGEN_COMMAND_KEY])
+    prompt = prompts.get(LEADGEN_COMMAND_KEY) or DEFAULT_PROMPT
+    config = await services.llm.role_config(LlmRole.EXTRACT, None)
+    data = render_json(
+        prompt.body,
+        {
+            "settings": catalog.settings_view(),
+            "records": catalog.records_view(),
+            "today": catalog.today,
+            "dialog": dialog[-DIALOG_MESSAGES:],
+            "message": text,
+        },
+        key=prompt.key,
+    )
+    result = await services.llm.complete(
+        LlmRole.EXTRACT,
+        [{"role": "user", "content": to_text(data)}],
+        tenant_id=None,
+        schema=SCHEMA if config.model.supports_json_schema else None,
+        schema_name="leadgen_command",
+        prompt_key=prompt.key,
+        prompt_version=prompt.version or None,
+    )
+    return Command.of(result.data if result.data is not None else read_json(result.text))
+
+
+def read_json(text: str) -> dict[str, Any] | None:
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        data = json.loads(text[start : end + 1])
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+async def leadgen_policy(services: "Services") -> DecisionPolicy:
+    """The shared rules; `leadgen:*` without a rule of its own asks the person below 0.7."""
+    async with services.sm() as session:
+        policy = await load_policy(session, None)
+    if policy.pattern_for("leadgen:field:0") in (None, "*"):
+        policy.rules["leadgen:*"] = Rule(
+            "leadgen:*", threshold=THRESHOLD, below=BelowAction.ASK_CLIENT
+        )
+    return policy
+
+
+async def plan(services: "Services", catalog: Catalog, command: Command, text: str) -> Understood:
+    """The command's items → lead_gen's fields, records and parts; the first thing that
+    needs the person becomes `ask`."""
+    out = Understood(command)
+    if command.kind not in SETTING_KINDS or not command.items:
+        return out
+    policy = await leadgen_policy(services)
+    ctx = DecideContext(tenant_id=None, policy=policy)
+    keys = await _pick_fields(services, catalog, command, text, ctx)
+    for item, key in zip(command.items, keys, strict=True):
+        if isinstance(key, list):  # unsure: the likely ones
+            out.ask = texts.which_setting([catalog.fields[k]["label"] for k in key])
+            return out
+        if key is None:
+            out.unavailable.append(item.setting or text)
+            continue
+        f = catalog.fields[key]
+        out.plans.append(Plan(f, [], None, None, item.start, item.until))
+    if out.unavailable:
+        return out
+    # records and parts: exact matches first, the decisions for the rest
+    questions: list[Question] = []
+    for i, (item, p) in enumerate(zip(command.items, out.plans, strict=True)):
+        questions += _record_question(i, item, p, catalog)
+        questions += _part_question(i, item, p)
+    state = to_text({"message": text, "items": [_item_state(it, catalog) for it in command.items]})
+    decided = await run_decisions(services, state, questions, ctx) if questions else DecisionSet()
+    for i, (item, p) in enumerate(zip(command.items, out.plans, strict=True)):
+        ask = _resolve_record(i, item, p, catalog, command.kind, decided)
+        ask = ask or _resolve_part(i, item, p, command.kind, decided)
+        ask = ask or _resolve_value(item, p, command.kind)
+        if ask:
+            out.ask = ask
+            return out
+    return out
+
+
+# --- the setting -------------------------------------------------------------------
+
+
+async def _pick_fields(
+    services: "Services", catalog: Catalog, command: Command, text: str, ctx: DecideContext
+) -> list[str | list[str] | None]:
+    """A key of the catalog per item; None — none fits; a list — unsure, the likely ones."""
+    criteria = {k: catalog.criterion(f) for k, f in catalog.fields.items()}
+    if len(criteria) >= MAX_CHOICE_OPTIONS:  # too many to ask: the LLM's key, if any
+        return [i.setting if i.setting in catalog.fields else None for i in command.items]
+    criteria[NONE] = "None of these settings: something else"
+    questions = [
+        Question(
+            f"leadgen:field:{i}",
+            DecisionType.CHOICE,
+            f"Which setting of the lead generation system does item {i + 1} of 'items' "
+            "mean? The person's words are in 'message'",
+            criteria,
+            neutral=NONE,
+        )
+        for i in range(len(command.items))
+    ]
+    state = to_text({"message": text, "items": [_item_state(it, catalog) for it in command.items]})
+    decided = await run_decisions(services, state, questions, ctx)
+    out: list[str | list[str] | None] = []
+    for i, item in enumerate(command.items):
+        key = f"leadgen:field:{i}"
+        if decided.is_unsure(key):
+            answer = decided.answers[key]
+            likely = sorted(answer.probabilities, key=lambda k: -answer.probabilities[k])
+            likely = [k for k in likely if k in catalog.fields][:3]
+            if not likely and item.setting in catalog.fields:
+                likely = [item.setting]
+            out.append(likely or None)
+            continue
+        value = decided.value(key)
+        out.append(value if value in catalog.fields else None)
+    return out
+
+
+def _item_state(item: Item, catalog: Catalog) -> dict[str, str]:
+    """An item for the decisions: the setting as the LLM understood it, by its label."""
+    out = item.to_dict()
+    f = catalog.fields.get(item.setting)
+    out["setting"] = f["label"] if f else item.setting
+    return out
+
+
+# --- the record --------------------------------------------------------------------
+
+
+def _match_record(objects: list[dict[str, Any]], who: str) -> dict[str, Any] | None:
+    word = who.casefold()
+    for o in objects:
+        if str(o["id"]) == who or o["name"].casefold() == word:
+            return o
+    return None
+
+
+def _record_question(i: int, item: Item, p: Plan, catalog: Catalog) -> list[Question]:
+    objects = catalog.objects(p.field)
+    if not objects or item.who in ("", ALL) or _match_record(objects, item.who):
+        return []
+    if len(objects) >= MAX_CHOICE_OPTIONS:  # lead_gen looks the words up itself
+        return []
+    criteria = {str(o["id"]): o["name"] for o in objects}
+    criteria[NONE] = "None of these"
+    label = catalog.target(p.field)["label"]  # type: ignore[index]
+    return [
+        Question(
+            f"leadgen:object:{i}",
+            DecisionType.CHOICE,
+            f"Which {label} does the person mean by '{item.who}' in item {i + 1} of 'items'?",
+            criteria,
+            neutral=NONE,
+        )
+    ]
+
+
+def _resolve_record(
+    i: int, item: Item, p: Plan, catalog: Catalog, kind: str, decided: DecisionSet
+) -> str:
+    target = catalog.target(p.field)
+    if target is None:
+        return ""
+    objects = catalog.objects(p.field)
+    if item.who == ALL:
+        p.objects = [ALL]
+        return ""
+    if not item.who:
+        if len(objects) == 1:
+            p.objects = [objects[0]["id"]]
+        elif kind == "change":
+            return texts.for_whom(p.field["label"], target["label"], [o["name"] for o in objects])
+        return ""
+    found = _match_record(objects, item.who)
+    if found is None and len(objects) >= MAX_CHOICE_OPTIONS:
+        p.objects = [item.who]
+        return ""
+    if found is None:
+        key = f"leadgen:object:{i}"
+        if decided.is_unsure(key):
+            answer = decided.answers[key]
+            likely = sorted(answer.probabilities, key=lambda k: -answer.probabilities[k])
+            names = {str(o["id"]): o["name"] for o in objects}
+            return texts.which_record(item.who, [names[k] for k in likely if k in names][:3])
+        value = decided.value(key)
+        found = next((o for o in objects if str(o["id"]) == value), None)
+    if found is None:
+        return texts.no_record(target["label"], item.who, [o["name"] for o in objects])
+    p.objects = [found["id"]]
+    return ""
+
+
+# --- the part ----------------------------------------------------------------------
+
+
+def _match_part(parts: list[dict[str, Any]], word: str) -> dict[str, Any] | None:
+    word = word.casefold()
+    for part in parts:
+        if str(part["code"]).casefold() == word or str(part["label"]).casefold() == word:
+            return part
+    return None
+
+
+def _part_question(i: int, item: Item, p: Plan) -> list[Question]:
+    parts = p.field.get("parts") or []
+    if not parts or item.part in ("", ALL) or _match_part(parts, item.part):
+        return []
+    criteria = {str(part["code"]): str(part["label"]) for part in parts}
+    criteria[NONE] = "None of these"
+    return [
+        Question(
+            f"leadgen:part:{i}",
+            DecisionType.CHOICE,
+            f"Which {p.field.get('part_label') or 'part'} of «{p.field['label']}» does the "
+            f"person mean by '{item.part}' in item {i + 1} of 'items'?",
+            criteria,
+            neutral=NONE,
+        )
+    ]
+
+
+def _resolve_part(i: int, item: Item, p: Plan, kind: str, decided: DecisionSet) -> str:
+    parts = p.field.get("parts")
+    if parts is None and not p.field.get("part_label"):
+        return ""  # the setting has no parts
+    if item.part == ALL:
+        p.part = ALL
+        return ""
+    if not parts:  # parts lead_gen reads from the words (a day of the curve)
+        if item.part:
+            p.part = item.part
+        elif kind == "change":
+            return texts.which_part(p.field, [])
+        return ""
+    if not item.part:
+        if len(parts) == 1:
+            p.part = str(parts[0]["code"])
+        elif kind == "change":
+            return texts.which_part(p.field, [str(x["label"]) for x in parts])
+        return ""
+    found = _match_part(parts, item.part)
+    if found is None:
+        key = f"leadgen:part:{i}"
+        if decided.is_unsure(key) or decided.value(key) in (None, NONE):
+            return texts.which_part(p.field, [str(x["label"]) for x in parts])
+        p.part = decided.value(key)
+        return ""
+    p.part = str(found["code"])
+    return ""
+
+
+# --- the value ---------------------------------------------------------------------
+
+
+def _resolve_value(item: Item, p: Plan, kind: str) -> str:
+    if kind != "change":
+        return ""
+    if not item.value:
+        return texts.which_value(p.field)
+    p.value = parse_value(item.value)
+    return ""
+
+
+def parse_value(text: str) -> Any:
+    """The LLM writes lists and windows as JSON; the rest goes as said (lead_gen reads
+    numbers, yes / no and option labels itself)."""
+    if text[:1] in "[{":
+        try:
+            return json.loads(text)
+        except ValueError:
+            return text
+    return text

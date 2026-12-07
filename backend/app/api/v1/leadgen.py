@@ -1,0 +1,103 @@
+"""The lead_gen chat: lead_gen's admin and its Telegram bot send what the person wrote,
+the bot answers and changes lead_gen's settings through lead_gen's control API.
+
+  POST /v1/leadgen/message   the person's message → [their message, the bot's reply]
+  POST /v1/leadgen/button    a button under a bot's message (undo / yes / no) → the same
+  POST /v1/leadgen/history   the last messages of the person's dialog
+
+Auth: `Authorization: Bearer <LEADGEN_CONTROL_TOKEN>`, the same token lead_gen uses for
+its control API. Who the person is (`actor`) lead_gen says itself; whether they may
+command it checks on each call.
+"""
+
+import hmac
+import uuid
+from typing import Annotated, Any, Literal
+
+from fastapi import APIRouter, Depends, Header
+from pydantic import BaseModel, Field, model_validator
+
+from app.api.deps import ServicesDep
+from app.errors import Unauthorized
+from app.leadgen import flow
+from app.services import Services
+
+router = APIRouter(prefix="/v1/leadgen", tags=["leadgen"])
+
+
+async def leadgen_caller(
+    services: ServicesDep, authorization: Annotated[str | None, Header()] = None
+) -> Services:
+    token = services.settings.leadgen_control_token.get_secret_value()
+    scheme, _, raw = (authorization or "").partition(" ")
+    raw = raw.strip() if scheme.lower() == "bearer" else ""
+    if not token or not raw or not hmac.compare_digest(raw.encode(), token.encode()):
+        raise Unauthorized("leadgen.bad_token")
+    return services
+
+
+CallerDep = Annotated[Services, Depends(leadgen_caller)]
+
+
+class Actor(BaseModel):
+    via: Literal["admin", "telegram"]
+    user: str | None = Field(default=None, max_length=150)
+    telegram_id: int | None = None
+
+    @model_validator(mode="after")
+    def _who(self) -> "Actor":
+        if self.via == "admin" and not self.user:
+            raise ValueError("admin actor needs user")
+        if self.via == "telegram" and self.telegram_id is None:
+            raise ValueError("telegram actor needs telegram_id")
+        return self
+
+    def to_dict(self) -> dict[str, Any]:
+        if self.via == "admin":
+            return {"via": "admin", "user": self.user}
+        return {"via": "telegram", "telegram_id": self.telegram_id}
+
+
+class MessageIn(BaseModel):
+    actor: Actor
+    text: str = Field(min_length=1, max_length=flow.MESSAGE_LIMIT)
+
+
+class ButtonIn(BaseModel):
+    actor: Actor
+    message_id: uuid.UUID
+    action: Literal["undo", "yes", "no"]
+
+
+class HistoryIn(BaseModel):
+    actor: Actor
+    limit: int = Field(default=50, ge=1, le=200)
+
+
+class MessageOut(BaseModel):
+    id: str
+    role: Literal["user", "bot"]
+    text: str
+    buttons: list[dict[str, str]]
+    links: list[dict[str, str]]
+    at: str
+
+
+class MessagesOut(BaseModel):
+    messages: list[MessageOut]
+
+
+@router.post("/message", response_model=MessagesOut)
+async def message(body: MessageIn, services: CallerDep) -> dict[str, Any]:
+    return {"messages": await flow.on_message(services, body.actor.to_dict(), body.text)}
+
+
+@router.post("/button", response_model=MessagesOut)
+async def button(body: ButtonIn, services: CallerDep) -> dict[str, Any]:
+    messages = await flow.on_button(services, body.actor.to_dict(), body.message_id, body.action)
+    return {"messages": messages}
+
+
+@router.post("/history", response_model=MessagesOut)
+async def history(body: HistoryIn, services: CallerDep) -> dict[str, Any]:
+    return {"messages": await flow.history(services, body.actor.to_dict(), body.limit)}

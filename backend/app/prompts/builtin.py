@@ -12,7 +12,9 @@ and edited / versioned the same way in the admin.
 - search_context — rules for the reply model about the found catalog items / knowledge;
 - receipt_vision — reading a payment receipt from an image (LLM `vision`, stage 6);
 - scenario_draft — a scenario draft from the owner's description in their own words
-                   (the admin's «new scenario» page, scenarios/draft.py).
+                   (the admin's «new scenario» page, scenarios/draft.py);
+- leadgen_command — what a person wants from lead_gen's settings in a chat message
+                   (app/leadgen/understand.py).
 """
 
 import json
@@ -25,6 +27,7 @@ SELECT_PRESENTED_KEY = "select_presented"
 SEARCH_CONTEXT_KEY = "search_context"
 RECEIPT_VISION_KEY = "receipt_vision"
 SCENARIO_DRAFT_KEY = "scenario_draft"
+LEADGEN_COMMAND_KEY = "leadgen_command"
 
 # TODO(review): wording; check on real dialogues with make eval
 EXTRACT: dict[str, Any] = {
@@ -237,6 +240,54 @@ SCENARIO_DRAFT: dict[str, Any] = {
 }
 
 
+LEADGEN_COMMAND: dict[str, Any] = {
+    "task": (
+        "A person controls the lead generation system 'lead_gen' through a chat: asks what a "
+        "setting is or tells to change it. Read the last message in 'message' (the earlier "
+        "ones are in 'dialog') and tell what they want with the settings listed in "
+        "'settings'"
+    ),
+    "rules": [
+        "'kind': 'change' to change settings, 'read' to learn their value, 'undo' to return "
+        "what was before ('верни как было', 'отмени'), 'where' when they ask where to look at "
+        "something in the admin, 'report' for numbers of the work done (how many sent, "
+        "accepted, answered), 'yes' / 'no' when the message only answers the bot's yes or no "
+        "question, 'other' for anything else",
+        "'items': one per setting and record the message is about, in the order said; empty "
+        "for 'yes', 'no', 'other'. A setting changed for two records is two items",
+        "'setting' is the 'key' of a setting from 'settings' that fits the words best, or an "
+        "empty string when none of them fits. Never invent a key",
+        "'who' is the name of the record ('records' lists them for every kind of record) as "
+        "the person said it; '*' when they said all of them; an empty string when they did "
+        "not say",
+        "'part' is the part of the setting ('parts' of the setting: a channel, a kind of "
+        "window) as the person said it; '*' for all parts; an empty string when not said or "
+        "the setting has no parts",
+        "'value' is the new value for 'change', empty otherwise. Write it in the format of the "
+        "setting's 'kind': a number for int, true / false for bool, the option 'value' for "
+        "choice, a JSON array of option values for multi, a JSON array of strings for lines, a "
+        'JSON array of YYYY-MM-DD for dates, a JSON object {"days": [0-6, Monday is 0], '
+        '"from": "HH:MM", "to": "HH:MM"} for window. Lists and windows are '
+        "the whole new value: to add one item write the current items and the new one",
+        "'from' and 'until' are the days the change is for, YYYY-MM-DD, counted from 'today' "
+        "('завтра', 'с понедельника'); empty strings when no days were said. 'today 30, "
+        "tomorrow 20' is two items: the first with from = until = today, the second with "
+        "from = until = tomorrow",
+        "When the message only completes the bot's last question (names the record, the "
+        "part or the value it asked for), write the whole command of the dialog with what "
+        "was added",
+        "'reply' is a short answer in the person's language for 'other' and 'where'; empty "
+        "for the other kinds",
+        "Use only what the person said or the dialog shows; do not guess values or records",
+    ],
+    "settings": [],
+    "records": {},
+    "today": "",
+    "dialog": [],
+    "message": "",
+}
+
+
 def builtin_prompts() -> dict[str, str]:
     return {
         EXTRACT_KEY: json.dumps(EXTRACT, ensure_ascii=False, indent=4),
@@ -246,6 +297,7 @@ def builtin_prompts() -> dict[str, str]:
         SEARCH_CONTEXT_KEY: json.dumps(SEARCH_CONTEXT, ensure_ascii=False, indent=4),
         RECEIPT_VISION_KEY: json.dumps(RECEIPT_VISION, ensure_ascii=False, indent=4),
         SCENARIO_DRAFT_KEY: json.dumps(SCENARIO_DRAFT, ensure_ascii=False, indent=4),
+        LEADGEN_COMMAND_KEY: json.dumps(LEADGEN_COMMAND, ensure_ascii=False, indent=4),
     }
 
 

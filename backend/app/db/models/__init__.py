@@ -19,6 +19,7 @@ from app.db.models.decisions import (
     PolicyMode,
 )
 from app.db.models.jobs import Job, JobStatus
+from app.db.models.leadgen import LeadgenDialog, LeadgenMessage
 from app.db.models.llm import ROLES_NEED_JSON_SCHEMA, LlmCall, LlmModel, LlmRole, ModelRole
 from app.db.models.operator import (
     NOTIFY_EVENTS,
@@ -80,6 +81,8 @@ __all__ = [
     "JobStatus",
     "KnowledgeChunk",
     "KnowledgeSource",
+    "LeadgenDialog",
+    "LeadgenMessage",
     "LlmCall",
     "LlmModel",
     "LlmRole",

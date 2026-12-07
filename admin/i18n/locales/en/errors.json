@@ -281,6 +281,12 @@
       "other_in_focus": "Another dialogue is running now: {scenario}",
       "too_many_fields": "At most {max} added questions (already {have})",
       "unknown_fields": "The scenario has no such questions: {fields}"
+    },
+    "leadgen": {
+      "off": "Lead_gen chat control is not set up on this server",
+      "unavailable": "Lead_gen does not respond: {error}",
+      "bad_token": "Wrong access key for the lead_gen chat",
+      "message_not_found": "Message not found in this conversation"
     }
   }
 }
