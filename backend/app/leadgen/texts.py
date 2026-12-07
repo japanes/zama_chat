@@ -28,6 +28,8 @@ def for_whom(label: str, target: str, names: list[str]) -> str:
 def which_record(said: str, names: list[str]) -> str:
     if not names:
         return f"Кого ви маєте на увазі під «{said}»?"
+    if len(names) == 1:
+        return f"Ви про «{names[0]}»?"
     return f"Кого саме: {_names(names)}?"
 
 
@@ -36,11 +38,14 @@ def no_record(target: str, said: str, names: list[str]) -> str:
     return f"{text} Є: {_names(names)}." if names else text
 
 
-def which_part(field: dict[str, Any], labels: list[str]) -> str:
-    what = field.get("part_label") or "частину"
+def which_part(field: dict[str, Any], labels: list[str], said: str = "") -> str:
+    """Without «Який»: part_label is of any gender (сесія, канал, день кривої)."""
+    what = str(field.get("part_label") or "частина")
+    what = what[:1].upper() + what[1:]
+    missed = f"Не знайшов «{said}». " if said else ""
     if labels:
-        return f"Який {what} для «{field['label']}»: {_names(labels)}? Або «усі»."
-    return f"Який {what} для «{field['label']}»?"
+        return f"{missed}{what} для «{field['label']}»: {_names(labels)}? Або «усі»."
+    return f"{missed}{what} для «{field['label']}» — напишіть, будь ласка."
 
 
 def which_value(field: dict[str, Any]) -> str:
@@ -188,9 +193,9 @@ def read(data: dict[str, Any]) -> str:
         return f"«{label}»: {value_line(values[0])[2:]}"
     shown = {(v["shown"], v.get("effective")) for v in values}
     if len(values) > 1 and len(shown) == 1:
-        return (
-            f"«{label}» у всіх: {value_line({**values[0], 'object': None, 'part_label': ''})[2:]}"
-        )
+        names = {v["object"]["name"] for v in values if v.get("object")}
+        whom = f" · {names.pop()}" if len(names) == 1 else " у всіх"  # one record: its parts
+        return f"«{label}»{whom}: {value_line({**values[0], 'object': None, 'part_label': ''})[2:]}"
     return f"«{label}»:\n" + "\n".join(value_line(v) for v in values)
 
 

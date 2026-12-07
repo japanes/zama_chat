@@ -265,8 +265,10 @@ LEADGEN_COMMAND: dict[str, Any] = {
         "'верни как было' right after the bot changed something)",
         "'setting' is the 'key' of a setting from 'settings' that fits the words best, or an "
         "empty string when none of them fits. Never invent a key",
-        "'who' is the name of the record ('records' lists them for every kind of record) as "
-        "the person said it; '*' when they said all of them; an empty string when they did "
+        "'who' is the name of the record ('records' lists them for every kind of record) "
+        "written as 'records' lists it when the words name one of them in any grammatical "
+        "case or short form ('Ані', 'Петру' for 'Аня', 'Петро'); as the person said it when "
+        "none of them fits; '*' when they said all of them; an empty string when they did "
         "not say",
         "'part' is the part of the setting ('parts' of the setting: a channel, a kind of "
         "window) as the person said it; '*' for all parts; an empty string when not said or "

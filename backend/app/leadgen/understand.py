@@ -424,7 +424,8 @@ def _record_question(i: int, item: Item, p: Plan, catalog: Catalog) -> list[Ques
         Question(
             f"leadgen:object:{i}",
             DecisionType.CHOICE,
-            f"Which {label} does the person mean by '{item.who}' in item {i + 1} of 'items'?",
+            f"Which {label} does the person mean by '{item.who}' in item {i + 1} of 'items'? "
+            "The words may name it in another grammatical case or a short form",
             criteria,
             neutral=NONE,
         )
@@ -455,9 +456,11 @@ def _resolve_record(
         key = f"leadgen:object:{i}"
         if decided.is_unsure(key):
             answer = decided.answers[key]
-            likely = sorted(answer.probabilities, key=lambda k: -answer.probabilities[k])
+            chance = answer.probabilities
             names = {str(o["id"]): o["name"] for o in objects}
-            return texts.which_record(item.who, [names[k] for k in likely if k in names][:3])
+            ids = [k for k in sorted(chance, key=lambda k: -chance[k]) if k in names]
+            fit = [k for k in ids if chance[k] > 0] or ids  # without those the model ruled out
+            return texts.which_record(item.who, [names[k] for k in fit][:3])
         value = decided.value(key)
         found = next((o for o in objects if str(o["id"]) == value), None)
     if found is None:
@@ -518,7 +521,7 @@ def _resolve_part(i: int, item: Item, p: Plan, kind: str, decided: DecisionSet) 
     if found is None:
         key = f"leadgen:part:{i}"
         if decided.is_unsure(key) or decided.value(key) in (None, NONE):
-            return texts.which_part(p.field, [str(x["label"]) for x in parts])
+            return texts.which_part(p.field, [str(x["label"]) for x in parts], item.part)
         p.part = decided.value(key)
         return ""
     p.part = str(found["code"])

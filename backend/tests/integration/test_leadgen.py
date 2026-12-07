@@ -590,6 +590,48 @@ async def test_record_by_other_words_goes_through_the_decision(client, fake_llm,
     assert leadgen.values[("runner.day_limit", 2)] == 9
 
 
+class TornDecider(FakeDecider):
+    """Unsure about the record, the way the model was about «Ані»: Аня or nobody."""
+
+    async def decide(self, state, questions, ctx):
+        result = await super().decide(state, questions, ctx)
+        for answer in result.answers.values():
+            if answer.key.startswith("leadgen:object"):
+                answer.probabilities = {"1": 0.67, "2": 0.0, "none": 0.33}
+        return result
+
+
+async def test_unsure_record_names_only_those_the_model_kept(client, fake_llm, leadgen, services):
+    services.extra["decider"] = TornDecider(
+        {"leadgen:field:*": "runner.day_limit", "leadgen:object:*": "1"},
+        unsure={"leadgen:object:*": BelowAction.ASK_CLIENT},
+    )
+    said = command("change", {"setting": "runner.day_limit", "who": "Ані", "value": "30"})
+    bot = await say(client, fake_llm, "Ані 30", said)
+    assert bot["text"] == "Ви про «Аня»?"
+    assert "apply" not in leadgen.paths()
+
+
+async def test_unknown_part_is_named_back(client, fake_llm, leadgen, services, monkeypatch):
+    sessions = {
+        **_describe("runner.day_limit"),
+        "label": "Обсяг дня за сесіями",
+        "parts": [{"code": "send", "label": "Відправка"}, {"code": "collect", "label": "Збір"}],
+        "part_label": "сесія",
+    }
+    catalog = leadgen.catalog
+    monkeypatch.setattr(leadgen, "catalog", lambda body: {**catalog(body), "fields": [sessions]})
+    services.extra["decider"] = FakeDecider(
+        {"leadgen:field:*": "runner.day_limit", "leadgen:part:*": "none"}
+    )
+    item = {"setting": "runner.day_limit", "who": "Аня", "part": "запрошення", "value": "30"}
+    bot = await say(client, fake_llm, "запрошення", command("change", item))
+    assert bot["text"] == (
+        "Не знайшов «запрошення». Сесія для «Обсяг дня за сесіями»: «Відправка», «Збір»? Або «усі»."
+    )
+    assert "apply" not in leadgen.paths()
+
+
 async def test_unsure_setting_is_asked_about(client, fake_llm, leadgen, services):
     services.extra["decider"] = FakeDecider(
         {"leadgen:field:*": "runner.day_limit"}, unsure={"leadgen:*": BelowAction.ASK_CLIENT}
@@ -687,6 +729,22 @@ async def test_read_shows_one_value_when_everyone_has_it(client, fake_llm, leadg
     )
     assert bot["text"] == "«Ліміт на день» у всіх: 5"
     assert leadgen.body("read")["object"] is None
+
+
+async def test_read_of_one_record_with_equal_parts_names_the_record(
+    client, fake_llm, leadgen, monkeypatch
+):
+    values = [
+        {"object": {"id": 1, "name": "Аня"}, "part": code, "part_label": label}
+        | {"value": None, "shown": "без обмеження", "effective": "без обмеження", "url": ""}
+        for code, label in (("send", "Відправка"), ("collect", "Збір"))
+    ]
+    monkeypatch.setattr(
+        leadgen, "read", lambda body: {"label": "Обсяг дня", "values": values, "url": ""}
+    )
+    said = command("read", {"setting": "runner.day_limit", "who": "Аня"})
+    bot = await say(client, fake_llm, "Який ліміт у Ані?", said)
+    assert bot["text"] == "«Обсяг дня» · Аня: без обмеження"
 
 
 async def test_read_lists_records_when_they_differ(client, fake_llm, leadgen):
