@@ -66,7 +66,7 @@ class MessageIn(BaseModel):
 class ButtonIn(BaseModel):
     actor: Actor
     message_id: uuid.UUID
-    action: Literal["undo", "yes", "no"]
+    action: Literal["undo", "yes", "no", "back", "keep"]
 
 
 class HistoryIn(BaseModel):

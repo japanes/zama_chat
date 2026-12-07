@@ -30,7 +30,8 @@ if TYPE_CHECKING:
 KINDS = ("change", "read", "undo", "where", "report", "yes", "no", "other")
 # kinds whose items name settings of the catalog
 SETTING_KINDS = ("change", "read", "undo")
-ITEM_PROPS = ("setting", "who", "part", "value", "from", "until")
+ITEM_PROPS = ("setting", "who", "part", "value", "from", "until", "after")
+AFTER = ("back", "keep")  # after the last day: the value before the command / the last one
 ALL = "*"
 NONE = "none"
 DIALOG_MESSAGES = 8
@@ -70,6 +71,7 @@ class Item:
     value: str = ""
     start: str = ""
     until: str = ""
+    after: str = ""  # AFTER or "" (not said)
 
     @classmethod
     def of(cls, raw: Any) -> "Item":
@@ -90,6 +92,7 @@ class Item:
             text("value"),
             text("from"),
             text("until"),
+            text("after") if text("after") in AFTER else "",
         )
 
     def to_dict(self) -> dict[str, str]:
@@ -100,6 +103,7 @@ class Item:
             "value": self.value,
             "from": self.start,
             "until": self.until,
+            "after": self.after,
         }
 
 
@@ -131,6 +135,7 @@ class Plan:
     value: Any
     start: str = ""
     until: str = ""
+    after: str = ""
 
 
 @dataclass
@@ -263,7 +268,7 @@ async def plan(services: "Services", catalog: Catalog, command: Command, text: s
             out.unavailable.append(item.setting or text)
             continue
         f = catalog.fields[key]
-        out.plans.append(Plan(f, [], None, None, item.start, item.until))
+        out.plans.append(Plan(f, [], None, None, item.start, item.until, item.after))
     if out.unavailable:
         return out
     # records and parts: exact matches first, the decisions for the rest

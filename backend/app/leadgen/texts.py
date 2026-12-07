@@ -1,8 +1,10 @@
 """The bot's words in the lead_gen chat (Ukrainian, like lead_gen's admin)."""
 
+from datetime import date
 from typing import Any
 
 NAMES_SHOWN = 10
+WEEKDAYS = ("пн", "вт", "ср", "чт", "пт", "сб", "нд")
 
 
 def _names(names: list[str]) -> str:
@@ -87,20 +89,73 @@ def _after(results: list[dict[str, Any]]) -> str:
     return "\n" + "\n".join(out) if out else ""
 
 
-def applied(results: list[dict[str, Any]]) -> str:
-    return "Змінено:\n" + "\n".join(line(r) for r in results) + _after(results)
+def date_label(day: date, today: date) -> str:
+    """«завтра», «ср 09.12», like lead_gen's days."""
+    if day == today:
+        return "сьогодні"
+    if (day - today).days == 1:
+        return "завтра"
+    return f"{WEEKDAYS[day.weekday()]} {day:%d.%m}"
+
+
+def scheduled_line(e: dict[str, Any]) -> str:
+    """«• завтра: label · record: 30 → 20» of a change lead_gen keeps for its day."""
+    head = f"• {e['day_label']}: {_head(e)}"
+    if "shown_before" not in e:  # a cancelled one
+        return f"{head}: {e['shown']}"
+    back = " (як було до команди)" if e.get("back") else ""
+    return f"{head}: {e['shown_before']} → {e['shown']}{back}"
+
+
+def _scheduled(title: str, entries: list[dict[str, Any]]) -> list[str]:
+    return [f"{title}:", *(scheduled_line(e) for e in entries)] if entries else []
+
+
+def applied(results: list[dict[str, Any]], scheduled: list[dict[str, Any]] | None = None) -> str:
+    out = ["Змінено:\n" + "\n".join(line(r) for r in results) + _after(results)] if results else []
+    return "\n".join([*out, *_scheduled("Заплановано", scheduled or [])])
 
 
 def unchanged(results: list[dict[str, Any]]) -> str:
+    if not results:
+        return "Вже так, нічого не змінено."
     return "Вже так, нічого не змінено:\n" + "\n".join(line(r) for r in results)
 
 
-def undone(results: list[dict[str, Any]]) -> str:
-    return "Повернуто як було:\n" + "\n".join(line(r) for r in results) + _after(results)
+def undone(results: list[dict[str, Any]], cancelled: list[dict[str, Any]] | None = None) -> str:
+    out = (
+        ["Повернуто як було:\n" + "\n".join(line(r) for r in results) + _after(results)]
+        if results
+        else []
+    )
+    return "\n".join([*out, *_scheduled("Скасовано заплановане", cancelled or [])])
 
 
-def confirm(texts: list[str], results: list[dict[str, Any]] | None = None) -> str:
-    return "\n".join([*texts, *days(results or [])]) + "\nТак чи ні?"
+def confirm(
+    texts: list[str],
+    results: list[dict[str, Any]] | None = None,
+    scheduled: list[dict[str, Any]] | None = None,
+) -> str:
+    lines = [*texts, *days(results or []), *_scheduled("Заплановано", scheduled or [])]
+    return "\n".join(lines) + "\nТак чи ні?"
+
+
+def after_last(entries: list[tuple[str, str, str]]) -> str:
+    """What after the command's last day: entries (setting · record, the day after, the last
+    value said)."""
+    if len(entries) == 1:
+        head, day, value = entries[0]
+        return f"А з {day} «{head}»: повернути як було до команди чи залишити {value}?"
+    lines = [f"• {head}: з {day}, останнє {value}" for head, day, value in entries]
+    return (
+        "А після останнього дня: повернути як було до команди чи залишити останнє?\n"
+        + "\n".join(lines)
+    )
+
+
+def bad_days(start: str, until: str) -> str:
+    said = " – ".join(f"«{d}»" for d in (start, until) if d)
+    return f"Не зрозумів дні {said}. Напишіть їх ще раз."
 
 
 def errors(items: list[dict[str, Any]], title: str = "Не змінено") -> str:
@@ -141,10 +196,12 @@ UNDO_DONE_ALREADY = "Цю зміну вже скасовано."
 MODEL_DOWN = "Модель зараз недоступна, спробуйте за хвилину."
 LEADGEN_DOWN = "Лідген зараз недоступний, спробуйте за хвилину."
 NOT_UNDERSTOOD = "Не зрозумів. Напишіть, яке налаштування показати чи змінити."
-SCHEDULED_LATER = "Зміни на майбутні дні ще не вмію: напишіть, що змінити зараз."
+AFTER_CHOOSE = "Оберіть: повернути як було до команди чи залишити останнє значення."
 WHERE_LATER = "Де що дивитись, підкажу трохи згодом; поки що — в меню адмінки."
 REPORT_LATER = "Звіти через чат ще не вмію; поки що — в адмінці."
 UNDO_BUTTON = "Скасувати"
+BACK_BUTTON = "Повернути як було"
+KEEP_BUTTON = "Залишити останнє"
 YES = "Так"
 NO = "Ні"
 OPEN_ADMIN = "Відкрити в адмінці"

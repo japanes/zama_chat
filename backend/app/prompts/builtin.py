@@ -270,9 +270,16 @@ LEADGEN_COMMAND: dict[str, Any] = {
         '"from": "HH:MM", "to": "HH:MM"} for window. Lists and windows are '
         "the whole new value: to add one item write the current items and the new one",
         "'from' and 'until' are the days the change is for, YYYY-MM-DD, counted from 'today' "
-        "('завтра', 'с понедельника'); empty strings when no days were said. 'today 30, "
-        "tomorrow 20' is two items: the first with from = until = today, the second with "
-        "from = until = tomorrow",
+        "('завтра', 'с понедельника'); empty strings when no days were said. 'until' is the "
+        "last day only when the person limited the change ('только завтра', 'до пятницы'); "
+        "empty when it stays from 'from' on ('с понедельника 30'). 'today 30, tomorrow 20' is "
+        "two items: the first with from = until = today, the second with from = until = "
+        "tomorrow",
+        "'after' is what happens after 'until' when the person said it: 'back' to return "
+        "what was before the command ('потом верни как было', 'только на завтра'), 'keep' to "
+        "leave the last value ('и дальше так'); an empty string when they did not say or "
+        "'until' is empty. When the bot asked what to do after the last day, the answer "
+        "('верни', 'оставь') is the whole command of the dialog with 'after'",
         "When the message only completes the bot's last question (names the record, the "
         "part or the value it asked for), write the whole command of the dialog with what "
         "was added",

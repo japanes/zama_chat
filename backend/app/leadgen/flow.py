@@ -6,12 +6,17 @@ bot's reply, both kept in the dialog.
   and waits (`state.pending`); «так» applies it, «ні» or any other message drops it;
 - a question gets the value that works now, per record when they differ;
 - «Скасувати» (or «верни як було» right after a change) gives back what the change
-  replaced, if nobody changed it since.
+  replaced, if nobody changed it since, and drops its changes for later days;
+- a change for some days («сьогодні 30, завтра 20») goes to lead_gen as steps by day
+  (`plan`): today's at once, the later ones on their day. When the person did not say what
+  after the last day, the bot asks first: back to what was before the command or keep the
+  last value (`state.pending` kind «after»).
 """
 
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import date, timedelta
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
@@ -37,6 +42,16 @@ MESSAGE_LIMIT = 2000
 DIALOG_MESSAGES = 8
 YES_WORDS = {"так", "да", "yes", "ок", "ok", "+", "згоден", "підтверджую", "давай", "точно"}
 NO_WORDS = {"ні", "нет", "no", "не треба", "не надо", "не потрібно", "-"}
+# answers to «повернути як було чи залишити?»
+BACK_WORDS = {"поверни", "повернути", "верни", "вернуть", "поверни як було", "верни как было"}
+BACK_WORDS |= {"як було", "как было", "повернути як було", "назад"}
+KEEP_WORDS = {"залиш", "залишити", "оставь", "оставить", "залиш так", "оставь так", "так і є"}
+KEEP_WORDS |= {"залишити останнє", "останнє", "последнее", "хай буде", "пусть будет"}
+KEEP_WORDS |= {"залиш останнє", "оставь последнее", "оставить последнее"}
+AFTER_BUTTONS = [
+    {"action": "back", "label": texts.BACK_BUTTON},
+    {"action": "keep", "label": texts.KEEP_BUTTON},
+]
 
 
 def actor_key(actor: dict[str, Any]) -> str:
@@ -103,7 +118,13 @@ async def on_button(
         message = await session.get(LeadgenMessage, message_id)
     if dialog is None or message is None or message.dialog_id != dialog.id:
         raise NotFound("leadgen.message_not_found")
-    label = {"undo": texts.UNDO_BUTTON, "yes": texts.YES, "no": texts.NO}[action]
+    label = {
+        "undo": texts.UNDO_BUTTON,
+        "yes": texts.YES,
+        "no": texts.NO,
+        "back": texts.BACK_BUTTON,
+        "keep": texts.KEEP_BUTTON,
+    }[action]
 
     async def respond(turn: Turn) -> Reply:
         if action == "undo":
@@ -113,6 +134,8 @@ async def on_button(
             return Reply(texts.NOTHING_TO_CONFIRM)
         if action == "no":
             return Reply(texts.CANCELLED)
+        if action in ("back", "keep"):
+            return await _after_answer(turn, pending, back=action == "back")
         return await _confirmed(turn, pending)
 
     return await _turn(services, actor, label, respond)
@@ -167,7 +190,7 @@ async def _turn(
         assert dialog is not None
         old = (dialog.state or {}).get("pending")
         if old and old.get("message_id"):
-            await _drop_buttons(session, old["message_id"], {"yes", "no"})
+            await _drop_buttons(session, old["message_id"], {"yes", "no", "back", "keep"})
         for message_id in reply.undone:
             await _drop_buttons(session, message_id, {"undo"}, undone=True)
         state = {k: v for k, v in (dialog.state or {}).items() if k != "pending"}
@@ -223,6 +246,8 @@ async def _drop_buttons(
 async def _respond(turn: Turn, text: str) -> Reply:
     word = " ".join(text.casefold().strip(" .!?").split())
     pending = turn.pending
+    if pending and pending.get("kind") == "after" and word in BACK_WORDS | KEEP_WORDS:
+        return await _after_answer(turn, pending, back=word in BACK_WORDS)
     if pending and word in YES_WORDS:
         return await _confirmed(turn, pending)
     if pending and word in NO_WORDS:
@@ -241,6 +266,8 @@ async def _respond(turn: Turn, text: str) -> Reply:
         return Reply(command.reply or texts.WHERE_LATER, links=admin)
     if command.kind == "report":
         return Reply(texts.REPORT_LATER, links=admin)
+    if command.kind == "undo" and pending and pending.get("kind") == "after":
+        return await _after_answer(turn, pending, back=True)  # «верни» to «повернути чи…?»
     if command.kind == "undo":
         return await _undo_last(turn)
     if command.kind == "other" or not command.items:
@@ -286,8 +313,8 @@ def _named(links: list[dict[str, str]], plans: list[Plan]) -> list[dict[str, str
 
 async def _change(turn: Turn, catalog: Catalog, plans: list[Plan]) -> Reply:
     today = catalog.today
-    if any((p.start and p.start != today) or (p.until and p.until != today) for p in plans):
-        return Reply(texts.SCHEDULED_LATER)
+    if any((p.start and p.start != today) or p.until for p in plans):
+        return await _by_days(turn, catalog, plans)
     changes: list[dict[str, Any]] = []
     for p in plans:
         changes += await _changes_of(turn, p)
@@ -337,26 +364,41 @@ def _links(results: list[dict[str, Any]]) -> list[dict[str, str]]:
 def _applied(
     turn: Turn, result: dict[str, Any], pending: dict[str, Any], *, undo_of: str | None = None
 ) -> Reply:
-    """lead_gen's answer to apply / undo → the reply."""
+    """lead_gen's answer to apply / plan / undo → the reply."""
     status = result.get("status")
     results = result.get("results") or []
+    scheduled = result.get("scheduled") or []  # plan: the steps of later days
+    cancelled = result.get("cancelled") or []  # undo: the later steps it dropped
     undone = [undo_of] if undo_of and status in ("applied", "unchanged") else []
-    if status == "applied":
-        changed = [r for r in results if r.get("changed")]
+    changed = [r for r in results if r.get("changed")]
+    if undo_of and status in ("applied", "unchanged") and (changed or cancelled):
+        # the steps of later days are gone: «Скасувати» here would bring back today's only
+        again = [] if cancelled else [{"action": "undo", "label": texts.UNDO_BUTTON}]
         return Reply(
-            texts.undone(changed) if undo_of else texts.applied(results),
-            buttons=[{"action": "undo", "label": texts.UNDO_BUTTON}],
+            texts.undone(changed, cancelled),
+            buttons=again,
             links=_links(results),
             data={"kind": "applied", "results": changed, "undo_of": undo_of},
+            undone=undone,
+        )
+    if status == "applied":
+        data: dict[str, Any] = {"kind": "applied", "results": changed, "undo_of": undo_of}
+        if scheduled:
+            data["cancel"] = result.get("change_id") or str(turn.bot_id)
+        return Reply(
+            texts.applied(results, scheduled),
+            buttons=[{"action": "undo", "label": texts.UNDO_BUTTON}],
+            links=_links([*results, *scheduled]),
+            data=data,
             undone=undone,
         )
     if status == "unchanged":
         return Reply(texts.unchanged(results), links=_links(results), undone=undone)
     if status == "need_confirm":
         return Reply(
-            texts.confirm(result.get("confirm") or [], results),
+            texts.confirm(result.get("confirm") or [], results, scheduled),
             buttons=[{"action": "yes", "label": texts.YES}, {"action": "no", "label": texts.NO}],
-            links=_links(results),
+            links=_links([*results, *scheduled]),
             pending={**pending, "message_id": str(turn.bot_id)},
         )
     title = "Не скасовано" if undo_of else "Не змінено"
@@ -364,15 +406,26 @@ def _applied(
 
 
 async def _confirmed(turn: Turn, pending: dict[str, Any]) -> Reply:
-    if pending.get("kind") == "undo":
+    kind = pending.get("kind")
+    if kind == "after":  # «так» is no answer to «повернути чи залишити?»
+        return Reply(
+            texts.AFTER_CHOOSE,
+            buttons=AFTER_BUTTONS,
+            pending={**pending, "message_id": str(turn.bot_id)},
+        )
+    if kind == "undo":
         body = {
             "actor": turn.actor,
             "results": pending["results"],
             "confirmed": True,
             "undo_of": pending["undo_of"],
         }
+        if pending.get("cancel"):
+            body["cancel"] = pending["cancel"]
         result = await turn.client.call("undo", body)
         return _applied(turn, result, pending, undo_of=pending["undo_of"])
+    if kind == "plan":
+        return await _plan(turn, pending["steps"], confirmed=True)
     body = {
         "actor": turn.actor,
         "changes": pending["changes"],
@@ -380,6 +433,105 @@ async def _confirmed(turn: Turn, pending: dict[str, Any]) -> Reply:
         "change_id": str(turn.bot_id),
     }
     return _applied(turn, await turn.client.call("apply", body), pending)
+
+
+# --- changes by day ----------------------------------------------------------------------
+
+
+async def _by_days(turn: Turn, catalog: Catalog, plans: list[Plan]) -> Reply:
+    """«сьогодні 30, завтра 20»: steps by day for lead_gen's plan. A setting (of a record, a
+    part) whose last item ends on a day ('until') goes back to what was before the command
+    the day after, or keeps the last value: as the person said, or the bot asks."""
+    today = catalog.today or date.today().isoformat()  # lead_gen's day, in its time zone
+    steps: dict[str, list[dict[str, Any]]] = {}
+    last: dict[tuple[str, str, str], tuple[Plan, dict[str, Any]]] = {}
+    for p in sorted(plans, key=lambda p: p.start or today):
+        start = p.start or today
+        if not _is_day(start) or (p.until and (not _is_day(p.until) or p.until < start)):
+            return Reply(texts.bad_days(p.start, p.until))
+        changes = await _changes_of(turn, p)
+        steps.setdefault(start, []).extend(changes)
+        for ch in changes:
+            last[(ch["field"], str(ch["object"]), str(ch["part"]))] = (p, ch)
+    unclear: list[tuple[str, dict[str, Any], Plan, dict[str, Any]]] = []
+    for p, ch in last.values():
+        if not p.until or p.after == "keep":
+            continue
+        day = (date.fromisoformat(p.until) + timedelta(days=1)).isoformat()
+        back = {"field": ch["field"], "object": ch["object"], "part": ch["part"], "back": True}
+        if p.after == "back":
+            steps.setdefault(day, []).append(back)
+        else:
+            unclear.append((day, back, p, ch))
+    planned = [{"day": d, "changes": steps[d]} for d in sorted(steps)]
+    now = date.fromisoformat(today)
+    if not unclear:
+        return await _plan(turn, planned)
+    later: dict[str, list[dict[str, Any]]] = {}
+    for day, back, _p, _ch in unclear:
+        later.setdefault(day, []).append(back)
+    asked = [
+        (_head(catalog, p, ch), texts.date_label(date.fromisoformat(day), now), _said(p.value))
+        for day, _back, p, ch in unclear
+    ]
+    return Reply(
+        texts.after_last(asked),
+        buttons=AFTER_BUTTONS,
+        pending={
+            "kind": "after",
+            "steps": planned,
+            "back": [{"day": d, "changes": later[d]} for d in sorted(later)],
+            "message_id": str(turn.bot_id),
+        },
+    )
+
+
+async def _after_answer(turn: Turn, pending: dict[str, Any], *, back: bool) -> Reply:
+    if pending.get("kind") != "after":
+        return Reply(texts.NOTHING_TO_CONFIRM)
+    steps: dict[str, list[dict[str, Any]]] = {}
+    for step in [*pending["steps"], *(pending["back"] if back else [])]:
+        steps.setdefault(step["day"], []).extend(step["changes"])
+    return await _plan(turn, [{"day": d, "changes": steps[d]} for d in sorted(steps)])
+
+
+async def _plan(turn: Turn, steps: list[dict[str, Any]], *, confirmed: bool = False) -> Reply:
+    body = {
+        "actor": turn.actor,
+        "steps": steps,
+        "confirmed": confirmed,
+        "change_id": str(turn.bot_id),
+    }
+    result = await turn.client.call("plan", body)
+    return _applied(turn, result, {"kind": "plan", "steps": steps})
+
+
+def _is_day(text: str) -> bool:
+    try:
+        date.fromisoformat(text)
+    except ValueError:
+        return False
+    return True
+
+
+def _head(catalog: Catalog, p: Plan, ch: dict[str, Any]) -> str:
+    """«Ліміт на день · Аня · LinkedIn» of a change, by the catalog's names."""
+    names = {str(o["id"]): o["name"] for o in catalog.objects(p.field)}
+    parts = {str(x["code"]): str(x["label"]) for x in p.field.get("parts") or []}
+    where = [p.field["label"]]
+    if ch.get("object") is not None:
+        where.append(names.get(str(ch["object"]), str(ch["object"])))
+    if ch.get("part"):
+        where.append(parts.get(str(ch["part"]), str(ch["part"])))
+    return " · ".join(where)
+
+
+def _said(value: Any) -> str:
+    if isinstance(value, list):
+        return ", ".join(str(v) for v in value)
+    if isinstance(value, dict):
+        return "останнє значення"
+    return str(value)
 
 
 # --- undo --------------------------------------------------------------------------------
@@ -391,8 +543,12 @@ async def _undo(turn: Turn, message: LeadgenMessage) -> Reply:
         return Reply(texts.UNDO_DONE_ALREADY)
     results = data.get("results") or []
     body = {"actor": turn.actor, "results": results, "undo_of": str(message.id)}
+    if data.get("cancel"):  # a change by day: its later steps go too
+        body["cancel"] = data["cancel"]
     result = await turn.client.call("undo", body)
     pending = {"kind": "undo", "results": results, "undo_of": str(message.id)}
+    if data.get("cancel"):
+        pending["cancel"] = data["cancel"]
     return _applied(turn, result, pending, undo_of=str(message.id))
 
 
