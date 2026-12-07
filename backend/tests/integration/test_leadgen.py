@@ -73,6 +73,9 @@ class Leadgen:
         self.checks: dict[tuple[str, int], dict[str, Any]] = {}
         # changes for later days by the command's change_id
         self.scheduled: dict[str, list[dict[str, Any]]] = {}
+        # the journal per (field, record): changes newest first, as lead_gen's /history
+        self.journal: dict[tuple[str, int], list[dict[str, Any]]] = {}
+        self.clock = 0  # minutes past noon of the changes made through apply
 
     def paths(self) -> list[str]:
         return [path for path, _ in self.calls]
@@ -89,7 +92,8 @@ class Leadgen:
             raise self.fail
         if self.fail is not None:
             return self.fail
-        return httpx.Response(200, json=getattr(self, path)(body))
+        routes = {"scheduled": self.scheduled_list, "scheduled/cancel": self.scheduled_cancel}
+        return httpx.Response(200, json=(routes.get(path) or getattr(self, path))(body))
 
     def catalog(self, body: dict[str, Any]) -> dict[str, Any]:
         objects = [{"id": i, "name": n} for i, n in NAMES.items()]
@@ -101,7 +105,8 @@ class Leadgen:
             "pages": [],
         }
 
-    def _shown(self, value: Any) -> str:
+    @staticmethod
+    def _shown(value: Any) -> str:
         return ("так" if value else "ні") if isinstance(value, bool) else str(value)
 
     def read(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -122,6 +127,13 @@ class Leadgen:
         return {"field": key, "label": FIELDS[key]["label"], "values": values, "url": ""}
 
     def apply(self, body: dict[str, Any]) -> dict[str, Any]:
+        conflicts = [
+            {"index": i, "field": c["field"], "text": f"Вже змінено: зараз {self._shown(now)}"}
+            for i, c in enumerate(body["changes"])
+            if "expect" in c and c["expect"] != (now := self.values[(c["field"], int(c["object"]))])
+        ]
+        if conflicts:
+            return {"status": "conflict", "results": [], "confirm": [], "errors": conflicts}
         results = self._results(body["changes"])
         changed = [r for r in results if r["changed"]]
         if not changed:
@@ -131,7 +143,42 @@ class Leadgen:
             return {"status": "need_confirm", "results": results, "confirm": confirm, "errors": []}
         for r in changed:
             self.values[(r["field"], r["object"]["id"])] = r["new"]
+            self.clock += 1
+            ts = f"{TODAY}T12:{self.clock:02d}:00+02:00"
+            who = (body.get("actor") or {}).get("user") or ""
+            entry = journal(ts, r["old"], r["new"], who, body.get("change_id"))
+            self.journal.setdefault((r["field"], r["object"]["id"]), []).insert(0, entry)
         return {"status": "applied", "results": results, "confirm": [], "errors": []}
+
+    def history(self, body: dict[str, Any]) -> dict[str, Any]:
+        key, obj = body["field"], int(body["object"])
+        current = self.read({"field": key, "object": obj})["values"][0]
+        changes = self.journal.get((key, obj), [])[: body["limit"]]
+        return {"field": key, "label": FIELDS[key]["label"], "current": current, "changes": changes}
+
+    def _waiting(self, body: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+        return [
+            (change_id, e)
+            for change_id, entries in self.scheduled.items()
+            for e in entries
+            if e["field"] == body["field"] and e["object"]["id"] == int(body["object"])
+        ]
+
+    def scheduled_list(self, body: dict[str, Any]) -> dict[str, Any]:
+        out = [
+            {**{k: v for k, v in e.items() if k != "shown_before"}, "change_id": cid, "who": "anna"}
+            for cid, e in self._waiting(body)
+        ]
+        return {"scheduled": sorted(out, key=lambda e: e["day"])}
+
+    def scheduled_cancel(self, body: dict[str, Any]) -> dict[str, Any]:
+        gone = self._waiting(body)
+        for cid, e in gone:
+            self.scheduled[cid].remove(e)
+            if not self.scheduled[cid]:
+                del self.scheduled[cid]
+        out = [{k: v for k, v in e.items() if k != "shown_before"} for _, e in gone]
+        return {"cancelled": sorted(out, key=lambda e: e["day"])}
 
     def _confirm(self, changed: list[dict[str, Any]]) -> list[str]:
         critical = [r for r in changed if r["critical"]]
@@ -232,6 +279,23 @@ class Leadgen:
             gone = self.scheduled.pop(body["cancel"], [])
             out["cancelled"] = [{k: v for k, v in e.items() if k != "shown_before"} for e in gone]
         return out
+
+
+def journal(
+    ts: str, old: Any, new: Any, who: str = "olena", chat_change: str | None = None
+) -> dict[str, Any]:
+    """One change of lead_gen's journal, as /history gives it."""
+    shown = Leadgen._shown
+    return {
+        "ts": ts,
+        "who": who,
+        "via": "chat" if chat_change else "admin",
+        "chat_change": chat_change,
+        "old": old,
+        "new": new,
+        "shown_old": shown(old),
+        "shown_new": shown(new),
+    }
 
 
 def command(kind: str, *items: dict[str, str], reply: str = "") -> dict[str, Any]:
@@ -732,3 +796,239 @@ async def test_bad_days_are_asked_again(client, fake_llm, leadgen):
 
     assert bot["text"].startswith("Не зрозумів дні")
     assert "plan" not in leadgen.paths()
+
+
+# --- «верни як було» over lead_gen's journal -----------------------------------------------
+
+YESTERDAY = "2026-12-06"
+LIMIT_1 = ("runner.day_limit", 1)
+LIMIT_2 = ("runner.day_limit", 2)
+
+
+def back_item(who: str = "Аня", **days: str) -> dict[str, str]:
+    item = {"setting": "runner.day_limit", "who": who}
+    return {**item, **{k.removesuffix("_"): v for k, v in days.items()}}
+
+
+def waiting(day: str, obj: int, value: int, before: int) -> dict[str, Any]:
+    """A change lead_gen keeps for a later day, as plan leaves it in the stub."""
+    return {
+        "day": day,
+        "day_label": DAYS[day],
+        "field": "runner.day_limit",
+        "label": "Ліміт на день",
+        "object": {"id": obj, "name": NAMES[obj]},
+        "part": None,
+        "part_label": "",
+        "value": value,
+        "shown": str(value),
+        "back": False,
+        "url": f"https://lg.test/admin/runner/{obj}/",
+        "shown_before": str(before),
+        "critical": False,
+    }
+
+
+def three_changes(leadgen: Leadgen) -> None:
+    leadgen.values[LIMIT_1] = 30
+    leadgen.journal[LIMIT_1] = [
+        journal(f"{TODAY}T10:00:00+02:00", 20, 30, "boris"),
+        journal(f"{YESTERDAY}T15:30:00+02:00", 10, 20),
+        journal("2026-11-20T08:00:00+02:00", 5, 10),
+    ]
+
+
+async def test_the_one_change_of_the_journal_comes_back_at_once(client, fake_llm, leadgen):
+    leadgen.values[LIMIT_1] = 30
+    leadgen.journal[LIMIT_1] = [journal(f"{YESTERDAY}T09:00:00+02:00", 5, 30)]
+    bot = await say(client, fake_llm, "поверни Ані ліміт як було", command("undo", back_item()))
+
+    assert bot["text"] == "Повернуто:\n• Ліміт на день · Аня: 30 → 5"
+    assert actions(bot) == ["undo"]
+    assert leadgen.values[LIMIT_1] == 5
+    assert leadgen.body("history")["limit"] == 50
+    apply = leadgen.body("apply")
+    assert apply["changes"] == [
+        {"field": "runner.day_limit", "object": 1, "part": None, "value": 5, "expect": 30}
+    ]
+    assert apply["change_id"] == bot["id"]
+
+    undone = await press(client, bot, "undo")  # the return is undone like any change
+    assert "Повернуто як було" in undone["text"]
+    assert leadgen.values[LIMIT_1] == 30
+
+
+async def test_many_changes_are_listed_to_pick(client, fake_llm, leadgen):
+    three_changes(leadgen)
+    bot = await say(client, fake_llm, "поверни Ані ліміт як було", command("undo", back_item()))
+
+    assert bot["text"] == (
+        "Яку зміну скасувати? Повернеться значення, що було до неї.\n"
+        "1. сьогодні 10:00 · boris: Ліміт на день · Аня: 20 → 30\n"
+        "2. вчора 15:30 · olena: Ліміт на день · Аня: 10 → 20\n"
+        "3. 20.11 08:00 · olena: Ліміт на день · Аня: 5 → 10\n"
+        "Натисніть номер або напишіть його."
+    )
+    assert actions(bot) == ["pick:1", "pick:2", "pick:3"]
+    assert "apply" not in leadgen.paths()
+
+    done = await press(client, bot, "pick:2")
+    assert done["text"] == "Повернуто:\n• Ліміт на день · Аня: 30 → 10"
+    assert leadgen.values[LIMIT_1] == 10
+    listed = next(m for m in await history(client) if m["id"] == bot["id"])
+    assert listed["buttons"] == []  # answered: the numbers are gone
+    again = await press(client, bot, "pick:1")
+    assert again["text"].startswith("Немає питання")
+
+
+async def test_typed_number_picks_without_the_model(client, fake_llm, leadgen):
+    three_changes(leadgen)
+    await say(client, fake_llm, "поверни Ані ліміт як було", command("undo", back_item()))
+
+    wrong = await say(client, fake_llm, "7")  # no model call for a number
+    assert wrong["text"] == "Напишіть номер зміни зі списку або натисніть його."
+    assert actions(wrong) == ["pick:1", "pick:2", "pick:3"]
+    done = await say(client, fake_llm, "3")
+    assert done["text"] == "Повернуто:\n• Ліміт на день · Аня: 30 → 5"
+    assert leadgen.values[LIMIT_1] == 5
+
+
+async def test_a_complaint_over_many_records_lists_their_changes(client, fake_llm, leadgen):
+    leadgen.values[LIMIT_1], leadgen.values[LIMIT_2] = 30, 40
+    leadgen.journal[LIMIT_1] = [journal(f"{TODAY}T09:00:00+02:00", 5, 30)]
+    leadgen.journal[LIMIT_2] = [journal(f"{TODAY}T09:05:00+02:00", 5, 40)]
+    said = command("undo", back_item("*"))
+    bot = await say(client, fake_llm, "розсилка стала гірше, верни як було", said)
+
+    assert "1. сьогодні 09:05 · olena: Ліміт на день · Боря: 5 → 40" in bot["text"]
+    assert "2. сьогодні 09:00 · olena: Ліміт на день · Аня: 5 → 30" in bot["text"]
+    done = await say(client, fake_llm, "1 і 2")
+    assert "Ліміт на день · Аня: 30 → 5" in done["text"]
+    assert "Ліміт на день · Боря: 40 → 5" in done["text"]
+    assert leadgen.values[LIMIT_1] == leadgen.values[LIMIT_2] == 5
+
+
+async def test_the_dialogs_own_last_change_comes_back(client, fake_llm, leadgen):
+    leadgen.values[LIMIT_1] = 10
+    leadgen.journal[LIMIT_1] = [journal(f"{YESTERDAY}T09:00:00+02:00", 5, 10)]
+    said = command("change", {"setting": "runner.day_limit", "who": "Аня", "value": "30"})
+    await say(client, fake_llm, "Ані 30", said)
+
+    bot = await say(client, fake_llm, "поверни Ані ліміт як було", command("undo", back_item()))
+    assert bot["text"] == "Повернуто:\n• Ліміт на день · Аня: 30 → 10"
+    assert leadgen.values[LIMIT_1] == 10
+
+    # once more: a return is no change to take back by itself, so the bot asks which
+    again = await say(client, fake_llm, "поверни Ані як було", command("undo", back_item()))
+    assert actions(again) == ["pick:1", "pick:2"]
+    assert "1. сьогодні 12:02 · anna: Ліміт на день · Аня: 30 → 10" in again["text"]
+    assert "2. вчора 09:00 · olena: Ліміт на день · Аня: 5 → 10" in again["text"]
+    assert leadgen.values[LIMIT_1] == 10
+
+
+async def test_as_it_was_on_a_day(client, fake_llm, leadgen):
+    three_changes(leadgen)
+    leadgen.journal[LIMIT_1][1]["ts"] = "2026-12-05T15:30:00+02:00"
+    said = command("undo", back_item(from_=YESTERDAY))
+    bot = await say(client, fake_llm, "верни Ані ліміт як був у неділю", said)
+
+    assert bot["text"] == "Повернуто:\n• Ліміт на день · Аня: 30 → 20"
+    assert leadgen.values[LIMIT_1] == 20
+
+
+async def test_a_day_with_changes_lists_them(client, fake_llm, leadgen):
+    three_changes(leadgen)
+    said = command("undo", back_item(from_=YESTERDAY))
+    bot = await say(client, fake_llm, "верни Ані ліміт як був учора", said)
+
+    assert actions(bot) == ["pick:1", "pick:2"]  # which value of that day: the person says
+    assert "2. вчора 15:30 · olena: Ліміт на день · Аня: 10 → 20" in bot["text"]
+    assert "apply" not in leadgen.paths()
+
+
+async def test_nothing_to_return(client, fake_llm, leadgen):
+    bot = await say(client, fake_llm, "поверни Борі ліміт", command("undo", back_item("Боря")))
+    assert bot["text"] == "Нема що повертати:\n• Ліміт на день · Боря: не змінювалось, зараз 5"
+
+    leadgen.values[LIMIT_1] = 10
+    leadgen.journal[LIMIT_1] = [journal("2026-12-01T12:00:00+02:00", 5, 10)]
+    said = command("undo", back_item(from_="2026-12-03"))
+    bot = await say(client, fake_llm, "верни Ані як було в четвер", said)
+    assert bot["text"] == (
+        "Нема що повертати:\n• Ліміт на день · Аня: з чт 03.12 не змінювалось, зараз 10"
+    )
+    assert "apply" not in leadgen.paths()
+
+
+async def test_critical_return_waits_for_yes(client, fake_llm, leadgen, services):
+    services.extra["decider"] = FakeDecider({"leadgen:field:*": "runner.enabled"})
+    leadgen.values[("runner.enabled", 1)] = False
+    leadgen.journal[("runner.enabled", 1)] = [journal(f"{TODAY}T09:00:00+02:00", True, False)]
+    said = command("undo", {"setting": "runner.enabled", "who": "Аня"})
+    ask = await say(client, fake_llm, "увімкни Аню як було", said)
+
+    assert "Точно змінити «Увімкнено» для Аня?" in ask["text"]
+    assert actions(ask) == ["yes", "no"]
+    assert leadgen.values[("runner.enabled", 1)] is False
+
+    done = await press(client, ask, "yes")
+    assert done["text"] == "Повернуто:\n• Увімкнено · Аня: ні → так"
+    assert leadgen.body("apply")["confirmed"] is True
+    assert leadgen.values[("runner.enabled", 1)] is True
+
+
+async def test_return_asks_to_drop_the_later_days_too(client, fake_llm, leadgen):
+    leadgen.values[LIMIT_1] = 30
+    leadgen.journal[LIMIT_1] = [journal(f"{TODAY}T09:00:00+02:00", 5, 30, "anna", "c1")]
+    leadgen.scheduled["c1"] = [waiting(TOMORROW, 1, 40, 30)]
+    bot = await say(client, fake_llm, "поверни Ані ліміт як було", command("undo", back_item()))
+
+    assert bot["text"] == (
+        "Повернуто:\n• Ліміт на день · Аня: 30 → 5\n\n"
+        "На це ще заплановано:\n• завтра: Ліміт на день · Аня: 40\nЗаплановане теж зняти?"
+    )
+    assert [b["label"] for b in bot["buttons"]] == [
+        "Скасувати",
+        "Зняти заплановане",
+        "Залишити заплановане",
+    ]
+    assert leadgen.body("scheduled") == {
+        "actor": ANNA,
+        "field": "runner.day_limit",
+        "object": 1,
+        "part": None,
+    }
+
+    done = await press(client, bot, "yes")
+    assert done["text"] == "Знято заплановане:\n• завтра: Ліміт на день · Аня: 40"
+    assert leadgen.scheduled == {}
+    returned = next(m for m in await history(client) if m["id"] == bot["id"])
+    assert actions(returned) == ["undo"]  # the return itself can still be undone
+
+
+async def test_no_keeps_the_later_days(client, fake_llm, leadgen):
+    leadgen.values[LIMIT_1] = 30
+    leadgen.journal[LIMIT_1] = [journal(f"{TODAY}T09:00:00+02:00", 5, 30)]
+    leadgen.scheduled["c1"] = [waiting(TOMORROW, 1, 40, 30)]
+    await say(client, fake_llm, "поверни Ані ліміт як було", command("undo", back_item()))
+
+    done = await say(client, fake_llm, "ні")
+    assert done["text"] == "Добре, заплановане залишається."
+    assert len(leadgen.scheduled["c1"]) == 1
+    assert leadgen.values[LIMIT_1] == 5  # the return stays
+
+
+async def test_a_value_changed_meanwhile_is_not_overwritten(client, fake_llm, leadgen):
+    three_changes(leadgen)
+    bot = await say(client, fake_llm, "поверни Ані ліміт як було", command("undo", back_item()))
+    leadgen.values[LIMIT_1] = 99  # someone changed it in the admin after the list
+
+    done = await press(client, bot, "pick:1")
+    assert done["text"] == "Не повернуто:\n• Вже змінено: зараз 99"
+    assert leadgen.values[LIMIT_1] == 99
+
+
+async def test_pick_of_no_number_is_refused(client, leadgen):
+    body = {"actor": ANNA, "message_id": "00000000-0000-0000-0000-000000000001", "action": "pick:0"}
+    r = await client.post("/v1/leadgen/button", json=body, headers=HEADERS)
+    assert r.status_code == 422

@@ -1,6 +1,6 @@
 """The bot's words in the lead_gen chat (Ukrainian, like lead_gen's admin)."""
 
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 
 NAMES_SHOWN = 10
@@ -56,7 +56,8 @@ def unavailable(words: list[str]) -> str:
     return f"{what} через чат змінити чи показати не можна. Це можна зробити в адмінці."
 
 
-def _head(r: dict[str, Any]) -> str:
+def head(r: dict[str, Any]) -> str:
+    """«label · record · part» of a result, a value, a change."""
     where = [r["label"]]
     if r.get("object"):
         where.append(r["object"]["name"])
@@ -67,10 +68,10 @@ def _head(r: dict[str, Any]) -> str:
 
 def line(r: dict[str, Any]) -> str:
     """«• label · record · part: old → new» of one result of lead_gen's apply."""
-    head = _head(r)
+    where = head(r)
     if r.get("changed", True):
-        return f"• {head}: {r['shown_old']} → {r['shown_new']}"
-    return f"• {head}: вже {r['shown_new']}"
+        return f"• {where}: {r['shown_old']} → {r['shown_new']}"
+    return f"• {where}: вже {r['shown_new']}"
 
 
 def days(results: list[dict[str, Any]]) -> list[str]:
@@ -78,7 +79,7 @@ def days(results: list[dict[str, Any]]) -> list[str]:
     plans = [r for r in results if r.get("plan_text") and r.get("changed", True)]
     if len(plans) == 1:
         return [f"По днях: {plans[0]['plan_text']}"]
-    return [f"По днях · {_head(r)}: {r['plan_text']}" for r in plans]
+    return [f"По днях · {head(r)}: {r['plan_text']}" for r in plans]
 
 
 def _after(results: list[dict[str, Any]]) -> str:
@@ -100,19 +101,23 @@ def date_label(day: date, today: date) -> str:
 
 def scheduled_line(e: dict[str, Any]) -> str:
     """«• завтра: label · record: 30 → 20» of a change lead_gen keeps for its day."""
-    head = f"• {e['day_label']}: {_head(e)}"
-    if "shown_before" not in e:  # a cancelled one
-        return f"{head}: {e['shown']}"
+    where = f"• {e['day_label']}: {head(e)}"
+    if "shown_before" not in e:  # a cancelled one, one of the list
+        return f"{where}: {e['shown']}"
     back = " (як було до команди)" if e.get("back") else ""
-    return f"{head}: {e['shown_before']} → {e['shown']}{back}"
+    return f"{where}: {e['shown_before']} → {e['shown']}{back}"
 
 
 def _scheduled(title: str, entries: list[dict[str, Any]]) -> list[str]:
     return [f"{title}:", *(scheduled_line(e) for e in entries)] if entries else []
 
 
-def applied(results: list[dict[str, Any]], scheduled: list[dict[str, Any]] | None = None) -> str:
-    out = ["Змінено:\n" + "\n".join(line(r) for r in results) + _after(results)] if results else []
+def applied(
+    results: list[dict[str, Any]],
+    scheduled: list[dict[str, Any]] | None = None,
+    title: str = "Змінено",
+) -> str:
+    out = [f"{title}:\n" + "\n".join(line(r) for r in results) + _after(results)] if results else []
     return "\n".join([*out, *_scheduled("Заплановано", scheduled or [])])
 
 
@@ -144,9 +149,9 @@ def after_last(entries: list[tuple[str, str, str]]) -> str:
     """What after the command's last day: entries (setting · record, the day after, the last
     value said)."""
     if len(entries) == 1:
-        head, day, value = entries[0]
-        return f"А з {day} «{head}»: повернути як було до команди чи залишити {value}?"
-    lines = [f"• {head}: з {day}, останнє {value}" for head, day, value in entries]
+        what, day, value = entries[0]
+        return f"А з {day} «{what}»: повернути як було до команди чи залишити {value}?"
+    lines = [f"• {what}: з {day}, останнє {value}" for what, day, value in entries]
     return (
         "А після останнього дня: повернути як було до команди чи залишити останнє?\n"
         + "\n".join(lines)
@@ -167,11 +172,11 @@ def value_line(v: dict[str, Any]) -> str:
     where = [v["object"]["name"]] if v.get("object") else []
     if v.get("part_label"):
         where.append(v["part_label"])
-    head = " · ".join(where)
+    who = " · ".join(where)
     shown = v["shown"]
     if v.get("effective") and v["effective"] != shown:
         shown = f"{shown} (діє: {v['effective']})"
-    return f"• {head}: {shown}" if head else f"• {shown}"
+    return f"• {who}: {shown}" if who else f"• {shown}"
 
 
 def read(data: dict[str, Any]) -> str:
@@ -187,6 +192,79 @@ def read(data: dict[str, Any]) -> str:
             f"«{label}» у всіх: {value_line({**values[0], 'object': None, 'part_label': ''})[2:]}"
         )
     return f"«{label}»:\n" + "\n".join(value_line(v) for v in values)
+
+
+# --- «верни як було» over lead_gen's journal ---------------------------------------------
+
+
+def when(ts: datetime, today: date) -> str:
+    """«сьогодні 14:05», «вчора 09:10», «пн 30.11 14:05», «30.11 14:05», «30.11.2025»."""
+    day, hm = ts.date(), f"{ts:%H:%M}"
+    ago = (today - day).days
+    if ago == 0:
+        return f"сьогодні {hm}"
+    if ago == 1:
+        return f"вчора {hm}"
+    if 1 < ago < 7:
+        return f"{WEEKDAYS[day.weekday()]} {day:%d.%m} {hm}"
+    if day.year == today.year:
+        return f"{day:%d.%m} {hm}"
+    return f"{day:%d.%m.%Y}"
+
+
+def past_day(day: date, today: date) -> str:
+    """«вчора», «пн 30.11», «30.11.2025»: a day before today."""
+    ago = (today - day).days
+    if ago == 0:
+        return "сьогодні"
+    if ago == 1:
+        return "вчора"
+    if 1 < ago < 7:
+        return f"{WEEKDAYS[day.weekday()]} {day:%d.%m}"
+    return f"{day:%d.%m}" if day.year == today.year else f"{day:%d.%m.%Y}"
+
+
+def option_line(n: int, o: dict[str, Any], today: date) -> str:
+    ts = datetime.fromisoformat(o["ts"])
+    return f"{n}. {when(ts, today)} · {o['who']}: {head(o)}: {o['shown_old']} → {o['shown_new']}"
+
+
+def which_change(options: list[dict[str, Any]], today: date, more: int) -> str:
+    lines = [option_line(i, o, today) for i, o in enumerate(options, 1)]
+    out = ["Яку зміну скасувати? Повернеться значення, що було до неї.", *lines]
+    if more:
+        out.append(f"Показано останні {len(options)}, є ще {more}: щоб старіші, назвіть день.")
+    out.append("Натисніть номер або напишіть його.")
+    return "\n".join(out)
+
+
+def nothing_back(quiet: list[tuple[str, str, str]], today: date) -> str:
+    """Nothing to return: (head, why, shown now) per setting; why — none / same / a day."""
+    lines = []
+    for where, why, shown in quiet[:NAMES_SHOWN]:
+        if why == "none":
+            lines.append(f"• {where}: не змінювалось, зараз {shown}")
+        elif why == "same":
+            lines.append(f"• {where}: вже як до змін, зараз {shown}")
+        else:
+            since = past_day(date.fromisoformat(why), today)
+            lines.append(f"• {where}: з {since} не змінювалось, зараз {shown}")
+    more = len(quiet) - len(lines)
+    if more > 0:
+        lines.append(f"• і ще {more}")
+    return "\n".join(["Нема що повертати:", *lines]) if lines else "Нема що повертати."
+
+
+def still_scheduled(entries: list[dict[str, Any]]) -> str:
+    return "\n".join(["На це ще заплановано:", *(scheduled_line(e) for e in entries)]) + (
+        "\nЗаплановане теж зняти?"
+    )
+
+
+def dropped(entries: list[dict[str, Any]]) -> str:
+    if not entries:
+        return "Запланованого вже немає."
+    return "\n".join(["Знято заплановане:", *(scheduled_line(e) for e in entries)])
 
 
 CANCELLED = "Скасовано, нічого не змінено."
@@ -205,3 +283,8 @@ KEEP_BUTTON = "Залишити останнє"
 YES = "Так"
 NO = "Ні"
 OPEN_ADMIN = "Відкрити в адмінці"
+REVERTED = "Повернуто"
+PICK_NUMBER = "Напишіть номер зміни зі списку або натисніть його."
+SCHEDULED_KEPT = "Добре, заплановане залишається."
+DROP_BUTTON = "Зняти заплановане"
+KEEP_SCHEDULED_BUTTON = "Залишити заплановане"

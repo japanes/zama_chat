@@ -249,12 +249,18 @@ LEADGEN_COMMAND: dict[str, Any] = {
     ),
     "rules": [
         "'kind': 'change' to change settings, 'read' to learn their value, 'undo' to return "
-        "what was before ('верни как было', 'отмени'), 'where' when they ask where to look at "
+        "what was before ('верни как было', 'отмени', 'поверни ліміт Ані як було'; with the "
+        "value said, 'верни 20', it is 'change'), 'where' when they ask where to look at "
         "something in the admin, 'report' for numbers of the work done (how many sent, "
         "accepted, answered), 'yes' / 'no' when the message only answers the bot's yes or no "
         "question, 'other' for anything else",
         "'items': one per setting and record the message is about, in the order said; empty "
         "for 'yes', 'no', 'other'. A setting changed for two records is two items",
+        "For 'undo' the items are the settings to return: the ones named, else the ones the "
+        "dialog was about; for a complaint about some work ('розсилка стала гірше', 'чомусь "
+        "мало запрошень') every setting in 'settings' that drives that work. Empty items for "
+        "'undo' only when the person means the bot's last change in the dialog ('скасуй', "
+        "'верни как было' right after the bot changed something)",
         "'setting' is the 'key' of a setting from 'settings' that fits the words best, or an "
         "empty string when none of them fits. Never invent a key",
         "'who' is the name of the record ('records' lists them for every kind of record) as "
@@ -274,7 +280,8 @@ LEADGEN_COMMAND: dict[str, Any] = {
         "last day only when the person limited the change ('только завтра', 'до пятницы'); "
         "empty when it stays from 'from' on ('с понедельника 30'). 'today 30, tomorrow 20' is "
         "two items: the first with from = until = today, the second with from = until = "
-        "tomorrow",
+        "tomorrow. For 'undo', 'from' is the past day whose value to return ('як було в "
+        "понеділок', 'как было вчера') and 'until' is empty",
         "'after' is what happens after 'until' when the person said it: 'back' to return "
         "what was before the command ('потом верни как было', 'только на завтра'), 'keep' to "
         "leave the last value ('и дальше так'); an empty string when they did not say or "
