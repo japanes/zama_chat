@@ -127,6 +127,9 @@ class Settings(BaseSettings):
     # touching the bot, its costs show apart (OPENAI_BASE_URL is shared). Empty key → no voice.
     leadgen_openai_api_key: SecretStr = SecretStr("")
     leadgen_transcribe_model: str = "whisper-1"
+    # Its Telegram bot (from @BotFather): empty → off. Telegram posts to PUBLIC_API_URL
+    # /v1/leadgen/telegram (https only); the webhook is set when the API starts.
+    leadgen_telegram_bot_token: SecretStr = SecretStr("")
 
     @property
     def is_dev(self) -> bool:

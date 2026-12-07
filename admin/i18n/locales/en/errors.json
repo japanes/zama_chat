@@ -287,7 +287,10 @@
       "unavailable": "Lead_gen does not respond: {error}",
       "bad_token": "Wrong access key for the lead_gen chat",
       "message_not_found": "Message not found in this conversation",
-      "bad_audio": "Cannot read the voice message: the audio is broken"
+      "bad_audio": "Cannot read the voice message: the audio is broken",
+      "telegram_off": "The lead_gen Telegram bot is off",
+      "telegram_bad_secret": "Wrong secret of the lead_gen Telegram bot's webhook",
+      "telegram_bad_update": "Telegram's update is not JSON"
     }
   }
 }

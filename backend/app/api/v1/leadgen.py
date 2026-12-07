@@ -3,11 +3,13 @@ the bot answers and changes lead_gen's settings through lead_gen's control API.
 
   POST /v1/leadgen/message   the person's message → [their message, the bot's reply]
   POST /v1/leadgen/button    a button under a bot's message (undo / yes / no) → the same
+  POST /v1/leadgen/voice     a voice message (base64) → its words, then as /message
   POST /v1/leadgen/history   the last messages of the person's dialog
+  POST /v1/leadgen/telegram  the Telegram bot's webhook (app.leadgen.telegram)
 
 Auth: `Authorization: Bearer <LEADGEN_CONTROL_TOKEN>`, the same token lead_gen uses for
 its control API. Who the person is (`actor`) lead_gen says itself; whether they may
-command it checks on each call.
+command it checks on each call. The webhook is Telegram's: its secret header instead.
 """
 
 import base64
@@ -16,12 +18,12 @@ import hmac
 import uuid
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, Header
+from fastapi import APIRouter, Depends, Header, Request
 from pydantic import BaseModel, Field, model_validator
 
 from app.api.deps import ServicesDep
-from app.errors import AppError, Unauthorized
-from app.leadgen import flow, voice
+from app.errors import AppError, Forbidden, Unauthorized
+from app.leadgen import flow, telegram, voice
 from app.services import Services
 
 router = APIRouter(prefix="/v1/leadgen", tags=["leadgen"])
@@ -121,3 +123,22 @@ async def voice_message(body: VoiceIn, services: CallerDep) -> dict[str, Any]:
 @router.post("/history", response_model=MessagesOut)
 async def history(body: HistoryIn, services: CallerDep) -> dict[str, Any]:
     return {"messages": await flow.history(services, body.actor.to_dict(), body.limit)}
+
+
+@router.post("/telegram")
+async def telegram_update(request: Request, services: ServicesDep) -> dict[str, bool]:
+    """Telegram's update: queued, answered 200 at once (Telegram repeats an unanswered one)."""
+    token = telegram.bot_token(services)
+    if not token:
+        raise AppError("leadgen.telegram_off", status=503)
+    secret = request.headers.get(telegram.SECRET_HEADER, "")
+    if not hmac.compare_digest(secret.encode(), telegram.webhook_secret(token).encode()):
+        raise Forbidden("leadgen.telegram_bad_secret")
+    try:
+        update = await request.json()
+    except ValueError:
+        update = None
+    if not isinstance(update, dict):
+        raise AppError("leadgen.telegram_bad_update", status=400)
+    await telegram.queue_update(services, update)
+    return {"ok": True}

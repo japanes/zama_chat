@@ -9,6 +9,7 @@ from app.core.turn import run_turn
 from app.db.models import Channel, ChannelStatus, Contact, Conversation, Message, SendStatus
 from app.errors import Conflict
 from app.jobs.worker import Fail, Handler, JobContext, Retry
+from app.leadgen import telegram as leadgen_telegram
 from app.logging import get_logger
 from app.notify.service import notify_job
 from app.results.delivery import deliver_job
@@ -128,4 +129,5 @@ HANDLERS: dict[str, Handler] = {
     "ig_profile": ig_profile_job,
     "refresh_ig_token": refresh_ig_token_job,
     **INDEX_HANDLERS,
+    **leadgen_telegram.HANDLERS,
 }

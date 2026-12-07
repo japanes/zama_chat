@@ -11,6 +11,7 @@ from app.api import admin, dev
 from app.api.channels import instagram
 from app.api.v1 import events, leadgen, messages, runs
 from app.errors import AppError
+from app.leadgen import telegram as leadgen_telegram
 from app.logging import get_logger, setup_logging
 from app.services import Services
 from app.settings import get_settings
@@ -28,6 +29,11 @@ def create_app(services: Services | None = None) -> FastAPI:
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         own = services is None
         app.state.services = services if services is not None else Services.create(settings)
+        if own:
+            try:  # the lead_gen Telegram bot's webhook; a failure must not stop the API
+                await leadgen_telegram.queue_webhook(app.state.services)
+            except Exception:
+                log.exception("leadgen.telegram_webhook_queue_failed")
         try:
             yield
         finally:
