@@ -251,11 +251,13 @@ LEADGEN_COMMAND: dict[str, Any] = {
         "'kind': 'change' to change settings, 'read' to learn their value, 'undo' to return "
         "what was before ('верни как было', 'отмени', 'поверни ліміт Ані як було'; with the "
         "value said, 'верни 20', it is 'change'), 'where' when they ask where to look at "
-        "something in the admin, 'report' for numbers of the work done (how many sent, "
-        "accepted, answered), 'yes' / 'no' when the message only answers the bot's yes or no "
+        "something in the admin ('где посмотреть отчёты', 'де список відправлених'), 'report' "
+        "when they ask for numbers of the work done ('сколько отправили за неделю', 'скільки "
+        "відповіли вчора'), 'yes' / 'no' when the message only answers the bot's yes or no "
         "question, 'other' for anything else",
         "'items': one per setting and record the message is about, in the order said; empty "
-        "for 'yes', 'no', 'other'. A setting changed for two records is two items",
+        "for 'where', 'report', 'yes', 'no', 'other'. A setting changed for two records is "
+        "two items",
         "For 'undo' the items are the settings to return: the ones named, else the ones the "
         "dialog was about; for a complaint about some work ('розсилка стала гірше', 'чомусь "
         "мало запрошень') every setting in 'settings' that drives that work. Empty items for "
@@ -292,10 +294,20 @@ LEADGEN_COMMAND: dict[str, Any] = {
         "was added",
         "'reply' is a short answer in the person's language for 'other' and 'where'; empty "
         "for the other kinds",
+        "'pages' are the 'n' of at most 3 pages from 'pages' that show what the person asked "
+        "about, the best first: for 'where', and for a setting that is not in 'settings' the "
+        "page where it is. An empty list for the other kinds and when no page fits",
+        "'report' is only for 'report'; all its strings are empty for the other kinds. "
+        "'from' and 'until' are the days of the period, YYYY-MM-DD counted from 'today': "
+        "'за неделю' is from 6 days before 'today' to 'today', 'вчера' is yesterday in both, "
+        "'с понедельника' is from that Monday with 'until' empty; both empty when no period "
+        "was said. 'who' is the name of the one record from 'records' whose work they ask "
+        "about ('сколько отправила Аня'), written as 'records' lists it; empty for all",
         "Use only what the person said or the dialog shows; do not guess values or records",
     ],
     "settings": [],
     "records": {},
+    "pages": [],
     "today": "",
     "dialog": [],
     "message": "",

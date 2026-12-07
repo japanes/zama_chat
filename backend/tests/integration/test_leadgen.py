@@ -24,6 +24,19 @@ DAYS = {
     "2026-12-09": "ср 09.12",
     "2026-12-10": "чт 10.12",
 }
+PAGES = [
+    {
+        "section": "Розсилка",
+        "title": "Повідомлення",
+        "url": "https://lg.test/admin/outreach/message/",
+    },
+    {
+        "section": "Система",
+        "title": "Статистика по днях",
+        "url": "https://lg.test/admin/core/statdaily/",
+    },
+    {"section": "Система", "title": "Користувачі", "url": "https://lg.test/admin/auth/user/"},
+]
 FIELDS: dict[str, dict[str, Any]] = {
     "runner.day_limit": {"label": "Ліміт на день", "kind": "int", "critical": False},
     "runner.enabled": {"label": "Увімкнено", "kind": "bool", "critical": True},
@@ -93,7 +106,8 @@ class Leadgen:
         if self.fail is not None:
             return self.fail
         routes = {"scheduled": self.scheduled_list, "scheduled/cancel": self.scheduled_cancel}
-        return httpx.Response(200, json=(routes.get(path) or getattr(self, path))(body))
+        out = (routes.get(path) or getattr(self, path))(body)
+        return out if isinstance(out, httpx.Response) else httpx.Response(200, json=out)
 
     def catalog(self, body: dict[str, Any]) -> dict[str, Any]:
         objects = [{"id": i, "name": n} for i, n in NAMES.items()]
@@ -102,7 +116,26 @@ class Leadgen:
             "admin_url": "https://lg.test/admin/",
             "fields": [_describe(k) for k in FIELDS],
             "targets": [{"code": "runner", "label": "виконавець", "url": "", "objects": objects}],
-            "pages": [],
+            "pages": PAGES,
+        }
+
+    def report(self, body: dict[str, Any]) -> dict[str, Any] | httpx.Response:
+        """lead_gen's /report: one runner — only sends; an unknown one — 422."""
+        runner = body.get("runner")
+        if runner and runner not in NAMES.values():
+            return httpx.Response(422, json={"error": f"Не знайдено виконавця «{runner}»"})
+        lines = [{"label": "Запрошень відправлено", "value": 12 if runner else 70}]
+        if not runner:
+            lines.append({"label": "Відповіли", "value": 3})
+        title = "Робота за 01.12–07.12" + (f" · {runner}" if runner else "")
+        stats = "https://lg.test/admin/core/statdaily/?day__gte=2026-12-01"
+        return {
+            "from": body["start"] or TODAY,
+            "until": body["until"] or TODAY,
+            "title": title,
+            "lines": lines,
+            "links": [{"label": "Статистика по днях", "url": stats}],
+            "note": "Цифри за сьогодні оновлюються раз на 10 хвилин.",
         }
 
     @staticmethod
@@ -298,9 +331,21 @@ def journal(
     }
 
 
-def command(kind: str, *items: dict[str, str], reply: str = "") -> dict[str, Any]:
+def command(
+    kind: str,
+    *items: dict[str, str],
+    reply: str = "",
+    pages: tuple[int, ...] = (),
+    report: dict[str, str] | None = None,
+) -> dict[str, Any]:
     keys = ("setting", "who", "part", "value", "from", "until", "after")
-    return {"kind": kind, "items": [{k: i.get(k, "") for k in keys} for i in items], "reply": reply}
+    return {
+        "kind": kind,
+        "items": [{k: i.get(k, "") for k in keys} for i in items],
+        "reply": reply,
+        "pages": list(pages),
+        "report": {"from": "", "until": "", "who": "", **(report or {})},
+    }
 
 
 @pytest.fixture
@@ -560,6 +605,77 @@ async def test_setting_outside_the_list_is_unavailable(client, fake_llm, leadgen
     bot = await say(client, fake_llm, "зміни пароль", command("change", {"setting": "пароль"}))
     assert "через чат змінити чи показати не можна" in bot["text"]
     assert bot["links"] == [{"label": "Відкрити в адмінці", "url": "https://lg.test/admin/"}]
+
+
+async def test_setting_outside_the_list_links_its_page(client, fake_llm, leadgen, services):
+    services.extra["decider"] = FakeDecider({"leadgen:field:*": "none"})
+    said = command("change", {"setting": "пароль"}, pages=(3,))
+    bot = await say(client, fake_llm, "зміни пароль Ані", said)
+    assert "через чат змінити чи показати не можна" in bot["text"]
+    assert bot["links"] == [{"label": "Система · Користувачі", "url": PAGES[2]["url"]}]
+
+
+# --- where to look and the numbers of the work -------------------------------------------------
+
+
+async def test_where_links_the_pages_picked(client, fake_llm, leadgen):
+    said = command("where", reply="Відправлене — тут:", pages=(1, 2, 1, 9, 0))
+    bot = await say(client, fake_llm, "де подивитись відправлене?", said)
+    assert bot["text"] == "Відправлене — тут:"
+    # unknown numbers and repeats are skipped
+    assert bot["links"] == [
+        {"label": "Розсилка · Повідомлення", "url": PAGES[0]["url"]},
+        {"label": "Система · Статистика по днях", "url": PAGES[1]["url"]},
+    ]
+    assert "report" not in leadgen.paths()
+
+
+async def test_where_without_a_page_gives_the_admin(client, fake_llm, leadgen):
+    bot = await say(client, fake_llm, "де подивитись погоду?", command("where", pages=(7,)))
+    assert bot["text"] == "Окремої сторінки для цього не знайшов — подивіться в меню адмінки."
+    assert bot["links"] == [{"label": "Відкрити в адмінці", "url": "https://lg.test/admin/"}]
+
+
+async def test_report_shows_the_numbers_of_the_period(client, fake_llm, leadgen):
+    said = command("report", report={"from": "2026-12-01", "until": TODAY})
+    bot = await say(client, fake_llm, "скільки відправили за тиждень?", said)
+    assert leadgen.body("report") == {
+        "actor": ANNA,
+        "start": "2026-12-01",
+        "until": TODAY,
+        "runner": None,
+    }
+    assert bot["text"] == (
+        "Робота за 01.12–07.12\n• Запрошень відправлено: 70\n• Відповіли: 3\n\n"
+        "Цифри за сьогодні оновлюються раз на 10 хвилин."
+    )
+    assert bot["links"] == [
+        {
+            "label": "Статистика по днях",
+            "url": "https://lg.test/admin/core/statdaily/?day__gte=2026-12-01",
+        }
+    ]
+    assert bot["buttons"] == []
+
+
+async def test_report_of_one_runner(client, fake_llm, leadgen):
+    said = command("report", report={"who": "Аня"})
+    bot = await say(client, fake_llm, "скільки відправила Аня?", said)
+    assert leadgen.body("report")["runner"] == "Аня"
+    assert leadgen.body("report")["start"] == ""
+    assert bot["text"].startswith("Робота за 01.12–07.12 · Аня\n• Запрошень відправлено: 12")
+
+
+async def test_report_refusal_is_said(client, fake_llm, leadgen):
+    said = command("report", report={"who": "Нема"})
+    bot = await say(client, fake_llm, "скільки відправив Нема?", said)
+    assert bot["text"] == "Не знайдено виконавця «Нема»"
+
+
+async def test_change_shows_no_report(client, fake_llm, leadgen):
+    said = command("change", {"setting": "runner.day_limit", "who": "Аня", "value": "30"})
+    await say(client, fake_llm, "Ані 30", said)
+    assert "report" not in leadgen.paths()
 
 
 # --- read --------------------------------------------------------------------------------------

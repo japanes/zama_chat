@@ -31,6 +31,7 @@ KINDS = ("change", "read", "undo", "where", "report", "yes", "no", "other")
 # kinds whose items name settings of the catalog
 SETTING_KINDS = ("change", "read", "undo")
 ITEM_PROPS = ("setting", "who", "part", "value", "from", "until", "after")
+REPORT_PROPS = ("from", "until", "who")
 AFTER = ("back", "keep")  # after the last day: the value before the command / the last one
 ALL = "*"
 NONE = "none"
@@ -38,6 +39,7 @@ DIALOG_MESSAGES = 8
 RECORDS_PER_KIND = 100
 OPTIONS_PER_SETTING = 60
 THRESHOLD = 0.7
+PAGES_SHOWN = 3  # links of a «де подивитись»
 
 DEFAULT_PROMPT = PromptText(LEADGEN_COMMAND_KEY, 0, to_text(LEADGEN_COMMAND))
 
@@ -55,8 +57,15 @@ SCHEMA: dict[str, Any] = {
             },
         },
         "reply": {"type": "string"},
+        "pages": {"type": "array", "items": {"type": "integer"}},
+        "report": {
+            "type": "object",
+            "properties": {p: {"type": "string"} for p in REPORT_PROPS},
+            "required": list(REPORT_PROPS),
+            "additionalProperties": False,
+        },
     },
-    "required": ["kind", "items", "reply"],
+    "required": ["kind", "items", "reply", "pages", "report"],
     "additionalProperties": False,
 }
 
@@ -108,10 +117,30 @@ class Item:
 
 
 @dataclass
+class Report:
+    """The period and the runner of a «скільки відправили…» as the LLM read them; empty
+    strings — not said (lead_gen takes today and everyone)."""
+
+    start: str = ""
+    until: str = ""
+    who: str = ""
+
+    @classmethod
+    def of(cls, raw: Any) -> "Report":
+        raw = raw if isinstance(raw, dict) else {}
+        text = {
+            p: (raw.get(p) if isinstance(raw.get(p), str) else "").strip() for p in REPORT_PROPS
+        }
+        return cls(text["from"], text["until"], text["who"])
+
+
+@dataclass
 class Command:
     kind: str
     items: list[Item] = field(default_factory=list)
     reply: str = ""
+    pages: list[int] = field(default_factory=list)  # numbers of the catalog's pages, from 1
+    report: Report = field(default_factory=Report)
 
     @classmethod
     def of(cls, raw: Any) -> "Command":
@@ -119,7 +148,15 @@ class Command:
         kind = raw.get("kind") if raw.get("kind") in KINDS else "other"
         items = raw.get("items") if isinstance(raw.get("items"), list) else []
         reply = raw.get("reply") if isinstance(raw.get("reply"), str) else ""
-        return cls(kind, [Item.of(i) for i in items], reply.strip())
+        pages = raw.get("pages") if isinstance(raw.get("pages"), list) else []
+        numbers = [n for n in pages if isinstance(n, int) and not isinstance(n, bool)]
+        return cls(
+            kind,
+            [Item.of(i) for i in items],
+            reply.strip(),
+            numbers,
+            Report.of(raw.get("report")),
+        )
 
 
 @dataclass
@@ -155,6 +192,9 @@ class Catalog:
         self.targets: dict[str, dict[str, Any]] = {t["code"]: t for t in data.get("targets") or []}
         self.today: str = data.get("today") or ""
         self.admin_url: str = data.get("admin_url") or ""
+        self.pages: list[dict[str, Any]] = [
+            p for p in data.get("pages") or [] if isinstance(p, dict) and p.get("url")
+        ]
 
     def target(self, field: dict[str, Any]) -> dict[str, Any] | None:
         return self.targets.get(field.get("target") or "")
@@ -187,6 +227,29 @@ class Catalog:
             out.append(entry)
         return out
 
+    def pages_view(self) -> list[dict[str, Any]]:
+        """The admin pages as the LLM sees them: a number to pick, no urls."""
+        return [
+            {"n": n, "section": p.get("section") or "", "title": p.get("title") or ""}
+            for n, p in enumerate(self.pages, 1)
+        ]
+
+    def page_links(self, numbers: list[int]) -> list[dict[str, str]]:
+        """The pages the LLM picked (numbers of `pages_view`) as links; unknown numbers
+        and repeats are skipped."""
+        out: list[dict[str, str]] = []
+        for n in numbers:
+            if not 1 <= n <= len(self.pages):
+                continue
+            p = self.pages[n - 1]
+            if any(link["url"] == p["url"] for link in out):
+                continue
+            label = " · ".join(x for x in (p.get("section"), p.get("title")) if x)
+            out.append({"label": label or p["url"], "url": p["url"]})
+            if len(out) == PAGES_SHOWN:
+                break
+        return out
+
     def records_view(self) -> dict[str, list[str]]:
         return {
             t["label"]: [o["name"] for o in (t.get("objects") or [])[:RECORDS_PER_KIND]]
@@ -211,6 +274,7 @@ async def understand(
         {
             "settings": catalog.settings_view(),
             "records": catalog.records_view(),
+            "pages": catalog.pages_view(),
             "today": catalog.today,
             "dialog": dialog[-DIALOG_MESSAGES:],
             "message": text,

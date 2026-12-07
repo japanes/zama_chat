@@ -16,6 +16,10 @@ bot's reply, both kept in the dialog.
   a day said, the only change there was) goes back at once; otherwise the bot lists the
   changes and asks which to undo (kind «pick»). When later days still have changes for a
   returned setting, it asks whether to drop them too (kind «drop»).
+- «де подивитись…» gets links to the admin pages that show it (lead_gen's catalog lists
+  them); a setting the chat can not change gets the link to its page too;
+- the numbers of the work («скільки відправили за тиждень?») come from lead_gen's
+  /report only when asked; a change or a return shows no numbers.
 """
 
 import re
@@ -35,7 +39,7 @@ from app.decisions.engine import DecisionsUnavailable
 from app.errors import AppError, NotFound
 from app.leadgen import texts
 from app.leadgen.client import LeadgenClient, LeadgenError
-from app.leadgen.understand import ALL, Catalog, Plan, plan, understand
+from app.leadgen.understand import ALL, Catalog, Command, Plan, plan, understand
 from app.logging import get_logger
 
 if TYPE_CHECKING:
@@ -289,10 +293,13 @@ async def _respond(turn: Turn, text: str) -> Reply:
             return _declined(pending)
         return await _confirmed(turn, pending)
     admin = [{"label": texts.OPEN_ADMIN, "url": catalog.admin_url}] if catalog.admin_url else []
+    pages = catalog.page_links(command.pages)
     if command.kind == "where":
-        return Reply(command.reply or texts.WHERE_LATER, links=admin)
+        if pages:
+            return Reply(command.reply or texts.WHERE, links=pages)
+        return Reply(command.reply or texts.WHERE_NONE, links=admin)
     if command.kind == "report":
-        return Reply(texts.REPORT_LATER, links=admin)
+        return await _report(turn, command)
     if command.kind == "undo" and pending and pending.get("kind") == "after":
         return await _after_answer(turn, pending, back=True)  # «верни» to «повернути чи…?»
     if command.kind == "undo" and not command.items:
@@ -301,7 +308,7 @@ async def _respond(turn: Turn, text: str) -> Reply:
         return Reply(command.reply or texts.NOT_UNDERSTOOD)
     understood = await plan(turn.services, catalog, command, text)
     if understood.unavailable:
-        return Reply(texts.unavailable(understood.unavailable), links=admin)
+        return Reply(texts.unavailable(understood.unavailable), links=pages or admin)
     if understood.ask:
         return Reply(understood.ask)
     if command.kind == "read":
@@ -309,6 +316,23 @@ async def _respond(turn: Turn, text: str) -> Reply:
     if command.kind == "undo":
         return await _rollback(turn, catalog, understood.plans)
     return await _change(turn, catalog, understood.plans)
+
+
+# --- report ----------------------------------------------------------------------------
+
+
+async def _report(turn: Turn, command: Command) -> Reply:
+    """The numbers of the work for a period, only when asked for them (lead_gen's /report;
+    a wrong period or an unknown runner comes back as its text)."""
+    r = command.report
+    body = {"actor": turn.actor, "start": r.start, "until": r.until, "runner": r.who or None}
+    data = await turn.client.call("report", body)
+    links = [
+        {"label": str(x["label"]), "url": str(x["url"])}
+        for x in data.get("links") or []
+        if isinstance(x, dict) and x.get("url")
+    ]
+    return Reply(texts.report(data), links=links)
 
 
 # --- read ----------------------------------------------------------------------------

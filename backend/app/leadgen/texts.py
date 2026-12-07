@@ -267,6 +267,15 @@ def dropped(entries: list[dict[str, Any]]) -> str:
     return "\n".join(["Знято заплановане:", *(scheduled_line(e) for e in entries)])
 
 
+def report(data: dict[str, Any]) -> str:
+    """lead_gen's /report: the title, a line per number, the note."""
+    lines = [str(data.get("title") or "")]
+    lines += [f"• {x['label']}: {x['value']}" for x in data.get("lines") or []]
+    text = "\n".join(line for line in lines if line)
+    note = str(data.get("note") or "")
+    return f"{text}\n\n{note}" if note else text
+
+
 CANCELLED = "Скасовано, нічого не змінено."
 NOTHING_TO_CONFIRM = "Немає питання, на яке відповісти «так» чи «ні». Що зробити?"
 NOTHING_TO_UNDO = "Немає змін, які можна скасувати в цій розмові."
@@ -275,8 +284,8 @@ MODEL_DOWN = "Модель зараз недоступна, спробуйте �
 LEADGEN_DOWN = "Лідген зараз недоступний, спробуйте за хвилину."
 NOT_UNDERSTOOD = "Не зрозумів. Напишіть, яке налаштування показати чи змінити."
 AFTER_CHOOSE = "Оберіть: повернути як було до команди чи залишити останнє значення."
-WHERE_LATER = "Де що дивитись, підкажу трохи згодом; поки що — в меню адмінки."
-REPORT_LATER = "Звіти через чат ще не вмію; поки що — в адмінці."
+WHERE = "Це тут:"
+WHERE_NONE = "Окремої сторінки для цього не знайшов — подивіться в меню адмінки."
 UNDO_BUTTON = "Скасувати"
 BACK_BUTTON = "Повернути як було"
 KEEP_BUTTON = "Залишити останнє"
