@@ -354,7 +354,7 @@ def _applied(
         return Reply(texts.unchanged(results), links=_links(results), undone=undone)
     if status == "need_confirm":
         return Reply(
-            texts.confirm(result.get("confirm") or []),
+            texts.confirm(result.get("confirm") or [], results),
             buttons=[{"action": "yes", "label": texts.YES}, {"action": "no", "label": texts.NO}],
             links=_links(results),
             pending={**pending, "message_id": str(turn.bot_id)},

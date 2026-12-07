@@ -62,6 +62,8 @@ class Leadgen:
             ("runner.enabled", 2): True,
         }
         self.fail: httpx.Response | Exception | None = None
+        # lead_gen's limits check per (field, record): warnings, blocks, plan_text
+        self.checks: dict[tuple[str, int], dict[str, Any]] = {}
 
     def paths(self) -> list[str]:
         return [path for path, _ in self.calls]
@@ -129,13 +131,21 @@ class Leadgen:
                     "changed": old != new,
                     "critical": FIELDS[key]["critical"],
                     "url": f"https://lg.test/admin/runner/{obj}/",
+                    "warnings": [],
+                    "blocks": [],
+                    "plan_text": "",
+                    **self.checks.get((key, obj), {}),
                 }
             )
         changed = [r for r in results if r["changed"]]
         if not changed:
             return {"status": "unchanged", "results": results, "confirm": [], "errors": []}
-        if any(r["critical"] for r in changed) and not body.get("confirmed"):
-            confirm = [f"Точно змінити «{r['label']}» для {r['object']['name']}?" for r in changed]
+        critical = [r for r in changed if r["critical"]]
+        confirm = [f"Точно змінити «{r['label']}» для {r['object']['name']}?" for r in critical]
+        blocks = [b for r in changed for b in r["blocks"]]
+        if blocks:
+            confirm += [*blocks[:-1], f"{blocks[-1]} Все одно змінити?"]
+        if confirm and not body.get("confirmed"):
             return {"status": "need_confirm", "results": results, "confirm": confirm, "errors": []}
         for r in changed:
             self.values[(r["field"], r["object"]["id"])] = r["new"]
@@ -250,6 +260,67 @@ async def test_same_value_changes_nothing(client, fake_llm, leadgen):
     bot = await say(client, fake_llm, "Ані 5", said)
     assert bot["text"].startswith("Вже так") and "вже 5" in bot["text"]
     assert actions(bot) == []
+
+
+# --- lead_gen's limits check -----------------------------------------------------------------
+
+
+async def test_change_shows_warnings_and_the_days_ahead(client, fake_llm, leadgen):
+    leadgen.checks[("runner.day_limit", 1)] = {
+        "warnings": ["ліміту на тиждень не вистачить — у чт 10.12 вийде 10"],
+        "plan_text": "сьогодні: 30; вт 08.12–ср 09.12: 30; чт 10.12: 10",
+    }
+    said = command("change", {"setting": "runner.day_limit", "who": "Аня", "value": "30"})
+    bot = await say(client, fake_llm, "Ані 30 на день", said)
+
+    assert bot["text"] == (
+        "Змінено:\n"
+        "• Ліміт на день · Аня: 5 → 30\n"
+        "Зверніть увагу:\n"
+        "• ліміту на тиждень не вистачить — у чт 10.12 вийде 10\n"
+        "По днях: сьогодні: 30; вт 08.12–ср 09.12: 30; чт 10.12: 10"
+    )
+    assert actions(bot) == ["undo"]
+
+
+async def test_days_ahead_are_named_per_record_when_there_are_several(client, fake_llm, leadgen):
+    leadgen.checks[("runner.day_limit", 1)] = {"plan_text": "сьогодні: 20"}
+    leadgen.checks[("runner.day_limit", 2)] = {"plan_text": "сьогодні: 15"}
+    said = command("change", {"setting": "runner.day_limit", "who": "*", "value": "20"})
+    bot = await say(client, fake_llm, "всім 20", said)
+
+    assert "По днях · Ліміт на день · Аня: сьогодні: 20" in bot["text"]
+    assert "По днях · Ліміт на день · Боря: сьогодні: 15" in bot["text"]
+
+
+async def test_change_that_wont_happen_today_is_asked_with_the_days(client, fake_llm, leadgen):
+    block = "Аня · LinkedIn: запрошення: сьогодні вийде 10, а не 30 — на тиждень лишається 10."
+    leadgen.checks[("runner.day_limit", 1)] = {
+        "blocks": [block],
+        "plan_text": "сьогодні: 10; вт 08.12–пт 11.12: 0",
+    }
+    said = command("change", {"setting": "runner.day_limit", "who": "Аня", "value": "30"})
+    ask = await say(client, fake_llm, "Ані 30", said)
+
+    assert ask["text"] == (
+        f"{block} Все одно змінити?\nПо днях: сьогодні: 10; вт 08.12–пт 11.12: 0\nТак чи ні?"
+    )
+    assert actions(ask) == ["yes", "no"]
+    assert leadgen.values[("runner.day_limit", 1)] == 5
+
+    done = await press(client, ask, "yes")
+    assert done["text"].startswith("Змінено:\n• Ліміт на день · Аня: 5 → 30\nЗверніть увагу:\n")
+    assert block in done["text"]
+    assert leadgen.values[("runner.day_limit", 1)] == 30
+
+
+async def test_undo_shows_what_the_limits_will_be(client, fake_llm, leadgen):
+    said = command("change", {"setting": "runner.day_limit", "who": "Аня", "value": "30"})
+    bot = await say(client, fake_llm, "Ані 30", said)
+    leadgen.checks[("runner.day_limit", 1)] = {"plan_text": "сьогодні: 5 (видано 12)"}
+
+    undone = await press(client, bot, "undo")
+    assert undone["text"].endswith("\nПо днях: сьогодні: 5 (видано 12)")
 
 
 # --- a critical setting ---------------------------------------------------------------------

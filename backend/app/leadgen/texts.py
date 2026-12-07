@@ -54,21 +54,41 @@ def unavailable(words: list[str]) -> str:
     return f"{what} через чат змінити чи показати не можна. Це можна зробити в адмінці."
 
 
-def line(r: dict[str, Any]) -> str:
-    """«• label · record · part: old → new» of one result of lead_gen's apply."""
+def _head(r: dict[str, Any]) -> str:
     where = [r["label"]]
     if r.get("object"):
         where.append(r["object"]["name"])
     if r.get("part_label"):
         where.append(r["part_label"])
-    head = " · ".join(where)
+    return " · ".join(where)
+
+
+def line(r: dict[str, Any]) -> str:
+    """«• label · record · part: old → new» of one result of lead_gen's apply."""
+    head = _head(r)
     if r.get("changed", True):
         return f"• {head}: {r['shown_old']} → {r['shown_new']}"
     return f"• {head}: вже {r['shown_new']}"
 
 
+def days(results: list[dict[str, Any]]) -> list[str]:
+    """«По днях: сьогодні: 30; вт 08.12: 30; …» — what lead_gen's limits check expects ahead."""
+    plans = [r for r in results if r.get("plan_text") and r.get("changed", True)]
+    if len(plans) == 1:
+        return [f"По днях: {plans[0]['plan_text']}"]
+    return [f"По днях · {_head(r)}: {r['plan_text']}" for r in plans]
+
+
+def _after(results: list[dict[str, Any]]) -> str:
+    """Warnings of lead_gen's limits check and the days ahead, under the changed lines."""
+    warnings = [w for r in results for w in [*(r.get("blocks") or []), *(r.get("warnings") or [])]]
+    out = (["Зверніть увагу:"] + [f"• {w}" for w in warnings]) if warnings else []
+    out += days(results)
+    return "\n" + "\n".join(out) if out else ""
+
+
 def applied(results: list[dict[str, Any]]) -> str:
-    return "Змінено:\n" + "\n".join(line(r) for r in results)
+    return "Змінено:\n" + "\n".join(line(r) for r in results) + _after(results)
 
 
 def unchanged(results: list[dict[str, Any]]) -> str:
@@ -76,11 +96,11 @@ def unchanged(results: list[dict[str, Any]]) -> str:
 
 
 def undone(results: list[dict[str, Any]]) -> str:
-    return "Повернуто як було:\n" + "\n".join(line(r) for r in results)
+    return "Повернуто як було:\n" + "\n".join(line(r) for r in results) + _after(results)
 
 
-def confirm(texts: list[str]) -> str:
-    return "\n".join(texts) + "\nТак чи ні?"
+def confirm(texts: list[str], results: list[dict[str, Any]] | None = None) -> str:
+    return "\n".join([*texts, *days(results or [])]) + "\nТак чи ні?"
 
 
 def errors(items: list[dict[str, Any]], title: str = "Не змінено") -> str:
