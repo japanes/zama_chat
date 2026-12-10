@@ -9,6 +9,7 @@ from app.leadgen.understand import (
     Item,
     Plan,
     Report,
+    _account_said,
     _record_question,
     _resolve_record,
 )
@@ -124,3 +125,22 @@ def test_unsure_record_is_asked_with_its_kind_and_setting():
         "Не знайшов «стандарт». Розклад для «вікно роботи»: «Стандартний» (Аня, Петро)?"
     )
     assert ask.choices == ["розклад «Стандартний»"]
+
+
+def _said(who: str, text: str) -> str:
+    item = Item(who=who)
+    _account_said(item, Plan(SCHEDULES.fields["schedule.window"], [], None, None), SCHEDULES, text)
+    return item.who
+
+
+def test_account_in_the_message_beats_the_record_taken_from_the_dialog():
+    text = "я хочу щоб на вихідних збір для Ані теж працював як у будні"
+    assert _said("Стандартний", text) == "Аня"
+    assert _said("Стандартний", "покажи вікно роботи для Петра") == "Петро"
+
+
+def test_record_named_or_no_account_in_the_message_stays():
+    assert _said("Стандартний", "розклад «Стандартний»") == "Стандартний"
+    assert _said("Стандартний", "Відправка") == "Стандартний"
+    assert _said("Стандартний", "для Ані і Петра") == "Стандартний"  # two: the dialog's stays
+    assert _said("Аня", "для Петра") == "Аня"  # not a record: the record question handles it

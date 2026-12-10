@@ -379,6 +379,8 @@ async def plan(services: "Services", catalog: Catalog, command: Command, text: s
     if out.unavailable:
         return out
     # records and parts: exact matches first, the decisions for the rest
+    for item, p, _ in found:
+        _account_said(item, p, catalog, text)
     questions: list[Question] = []
     for i, (item, p, _) in enumerate(found):
         questions += _record_question(i, item, p, catalog)
@@ -503,6 +505,30 @@ def _match_user(objects: list[dict[str, Any]], who: str) -> tuple[dict[str, Any]
             if name.casefold() == word:
                 return o, name
     return None
+
+
+def _said(name: str, words: list[str]) -> bool:
+    """`name` is among the message's `words` in any grammatical case: each of its words
+    begins one of them, its last letter aside («Ані», «Петру» for «Аня», «Петро»)."""
+    return all(
+        any(w.startswith(n[:-1] if len(n) > 2 else n) and len(w) <= len(n) + 3 for w in words)
+        for n in _plain(name).split()
+    )
+
+
+def _account_said(item: Item, p: Plan, catalog: Catalog, text: str) -> None:
+    """The LLM took the record from the dialog (the schedule chosen for the same request
+    before) while the message itself names an account working by a record of the setting
+    («…збір для Ані»): the message wins, so the bot says whose record it is and with whom
+    it is shared instead of changing it for all of them unasked."""
+    objects = catalog.objects(p.field)
+    found = _match_record(objects, item.who)
+    words = _plain(text).split()
+    if found is None or _said(found["name"], words):
+        return
+    users = [n for o in objects for n in o.get("used_by") or [] if _said(n, words)]
+    if len(users) == 1:
+        item.who = users[0]
 
 
 def _users(objects: list[dict[str, Any]]) -> dict[str, list[str]]:
