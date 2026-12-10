@@ -46,7 +46,7 @@ OPTIONS_PER_SETTING = 60
 THRESHOLD = 0.7
 PAGES_SHOWN = 3  # links of a «де подивитись»
 LIKELY_SHOWN = 3  # settings named in «Яке саме налаштування», shown for an unsure «покажи»
-CHOICES = 8  # options of a question shown as buttons; more — only in the text
+CHOICES = 12  # options of a question shown as buttons; more — only in the text
 WORD_MATCH = 0.75  # a word of a setting's name typed a letter off («акаунт») still counts
 
 DEFAULT_PROMPT = PromptText(LEADGEN_COMMAND_KEY, 0, to_text(LEADGEN_COMMAND))
@@ -311,7 +311,21 @@ async def understand(
         prompt_key=prompt.key,
         prompt_version=prompt.version or None,
     )
-    return Command.of(result.data if result.data is not None else read_json(result.text))
+    command = Command.of(result.data if result.data is not None else read_json(result.text))
+    return _name_is_read(catalog, command, text)
+
+
+def _name_is_read(catalog: Catalog, command: Command, text: str) -> Command:
+    """A message that is only a setting's name, which the LLM did not take as a command
+    («Ліміт на день для одного акаунт» after «які ліміти?»), shows that setting: reading
+    changes nothing, while «подивитися чи змінити?» only stalls the person."""
+    if command.kind != "other" and (command.kind != "read" or command.items):
+        return command
+    key = named_field(catalog, text)
+    if key is None:
+        return command
+    item = Item(setting=str(catalog.fields[key]["label"]))
+    return Command("read", [item], pages=command.pages)
 
 
 def read_json(text: str) -> dict[str, Any] | None:

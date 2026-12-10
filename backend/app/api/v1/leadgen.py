@@ -70,7 +70,8 @@ class MessageIn(BaseModel):
 class ButtonIn(BaseModel):
     actor: Actor
     message_id: uuid.UUID
-    action: str = Field(pattern=r"^(undo|yes|no|back|keep|(?:pick|say):[1-9])$")  # N — of a list
+    # N — of a list
+    action: str = Field(pattern=r"^(undo|yes|no|back|keep|(?:pick|say):[1-9][0-9]?)$")
 
 
 class VoiceIn(BaseModel):

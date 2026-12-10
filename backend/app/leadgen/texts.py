@@ -182,7 +182,7 @@ def value_line(v: dict[str, Any]) -> str:
     who = " · ".join(where)
     shown = v["shown"]
     if v.get("effective") and v["effective"] != shown:
-        shown = f"{shown} (діє: {v['effective']})"
+        shown = f"{shown} ({v['effective']})"  # lead_gen's own words: «зараз діє 5 на день…»
     return f"• {who}: {shown}" if who else f"• {shown}"
 
 

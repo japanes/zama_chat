@@ -691,6 +691,20 @@ async def test_a_settings_name_with_a_slip_is_that_setting(client, fake_llm, lea
     assert decider.asked() == []
 
 
+async def test_a_settings_name_the_model_did_not_take_is_shown(client, fake_llm, leadgen):
+    unsure = command("other", reply="Що саме хочете — подивитися чи змінити?")
+    bot = await say(client, fake_llm, "Ліміт на ден", unsure)
+    assert bot["text"] == "«Ліміт на день» у всіх: 5"
+    assert "apply" not in leadgen.paths()
+
+
+async def test_a_question_that_is_not_a_name_stays_the_models(client, fake_llm, leadgen):
+    unsure = command("other", reply="Що саме хочете — подивитися чи змінити?")
+    bot = await say(client, fake_llm, "ліміт", unsure)
+    assert bot["text"] == "Що саме хочете — подивитися чи змінити?"
+    assert "read" not in leadgen.paths()
+
+
 @pytest.mark.parametrize("text", ["Ліміт на день", "Ліміт день", "Ліміт на день Ані"])
 async def test_a_name_of_two_settings_or_not_a_name_goes_through_the_decision(
     client, fake_llm, leadgen, services, monkeypatch, text
@@ -739,6 +753,27 @@ async def test_a_typed_answer_drops_the_options(client, fake_llm, leadgen):
         headers=HEADERS,
     )
     assert r.status_code == 404
+
+
+async def test_a_long_list_of_options_is_still_buttons(
+    client, fake_llm, leadgen, services, monkeypatch
+):
+    channels = {
+        **_describe("runner.day_limit"),
+        "parts": [{"code": f"c{n}", "label": f"Канал {n}"} for n in range(1, 11)],
+        "part_label": "канал",
+    }
+    catalog = leadgen.catalog
+    monkeypatch.setattr(leadgen, "catalog", lambda body: {**catalog(body), "fields": [channels]})
+    services.extra["decider"] = FakeDecider({"leadgen:field:*": "runner.day_limit"})
+    item = {"setting": "runner.day_limit", "who": "Аня", "value": "30"}
+    asked = await say(client, fake_llm, "Ані 30", command("change", item))
+    labels = [f"Канал {n}" for n in range(1, 11)]
+    assert [b["label"] for b in asked["buttons"]] == [*labels, "усі"]
+    said = command("change", {**item, "part": "Канал 10"})
+    fake_llm.push(chat_reply(json.dumps(said, ensure_ascii=False)))
+    await press(client, asked, "say:10")
+    assert [m for m in await history(client) if m["role"] == "user"][-1]["text"] == "Канал 10"
 
 
 async def test_setting_outside_the_list_is_unavailable(client, fake_llm, leadgen, services):
@@ -844,6 +879,17 @@ async def test_read_of_one_record_with_equal_parts_names_the_record(
     said = command("read", {"setting": "runner.day_limit", "who": "Аня"})
     bot = await say(client, fake_llm, "Який ліміт у Ані?", said)
     assert bot["text"] == "«Обсяг дня» · Аня: без обмеження"
+
+
+async def test_read_adds_what_acts_in_lead_gens_words(client, fake_llm, leadgen, monkeypatch):
+    value = {"object": None, "part": None, "part_label": "", "value": None, "url": ""}
+    value |= {"shown": "без ліміту", "effective": "інакше: Аня — 5, прогрів"}
+    monkeypatch.setattr(
+        leadgen, "read", lambda body: {"label": "Ліміт на день", "values": [value], "url": ""}
+    )
+    said = command("read", {"setting": "runner.day_limit"})
+    bot = await say(client, fake_llm, "який ліміт?", said)
+    assert bot["text"] == "«Ліміт на день»: без ліміту (інакше: Аня — 5, прогрів)"
 
 
 async def test_read_lists_records_when_they_differ(client, fake_llm, leadgen):
