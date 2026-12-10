@@ -426,16 +426,28 @@ async def plan(
             found.append((item, p, isinstance(key, list)))
     if out.unavailable:
         return out
-    # records and parts: exact matches first, the decisions for the rest
-    for item, p, _ in found:
-        _account_said(item, p, catalog, text)
+    # records and parts: exact matches first, the decisions for the rest. After an answer
+    # (`keys`) the message is the answer: what the command has was checked before
+    unsaid: set[int] = set()  # items whose part the message does not say: the LLM's guess
+    if keys is None:
+        for i, (item, p, _) in enumerate(found):
+            _account_said(item, p, catalog, text)
+            if not _part_said(item, p, text):
+                unsaid.add(i)
     questions: list[Question] = []
     for i, (item, p, _) in enumerate(found):
         questions += _record_question(i, item, p, catalog)
-        questions += _part_question(i, item, p)
-    items = [{**item.to_dict(), "setting": p.field["label"]} for item, p, _ in found]
+        questions += _part_question(i, item, p, said=i not in unsaid)
+    items = [
+        {**item.to_dict(), "setting": p.field["label"], **({"part": ""} if i in unsaid else {})}
+        for i, (item, p, _) in enumerate(found)
+    ]
     state = to_text({"message": text, "items": items})
     decided = await run_decisions(services, state, questions, ctx) if questions else DecisionSet()
+    for i in unsaid:  # the part the message names in other words, or none: the bot asks
+        key = f"leadgen:part:{i}"
+        sure = not decided.is_unsure(key) and decided.value(key) not in (None, NONE)
+        found[i][0].part = str(decided.value(key)) if sure else ""
     left_out: Ask | None = None  # the question of the first guess left out
     for i, (item, p, guess) in enumerate(found):
         ask, slot = _resolve_record(i, item, p, catalog, command.kind, decided), "who"
@@ -561,10 +573,12 @@ def _match_user(objects: list[dict[str, Any]], who: str) -> tuple[dict[str, Any]
 
 def _said(name: str, words: list[str]) -> bool:
     """`name` is among the message's `words` in any grammatical case: each of its words
-    begins one of them, its last letter aside («Ані», «Петру» for «Аня», «Петро»)."""
+    begins one of them, its last letter aside («Ані», «Петру» for «Аня», «Петро»; і and о
+    are one letter here: «збору» for «Збір»)."""
+    words = [w.replace("і", "о") for w in words]
     return all(
         any(w.startswith(n[:-1] if len(n) > 2 else n) and len(w) <= len(n) + 3 for w in words)
-        for n in _plain(name).split()
+        for n in _plain(name).replace("і", "о").split()
     )
 
 
@@ -715,22 +729,32 @@ def _match_part(parts: list[dict[str, Any]], word: str) -> dict[str, Any] | None
     return None
 
 
-def _part_question(i: int, item: Item, p: Plan) -> list[Question]:
+def _part_said(item: Item, p: Plan, text: str) -> bool:
+    """False: the LLM gave one of the setting's parts the message does not say in any case
+    — taken from the dialog, an earlier request's («…збір…» before «постав вікно роботи
+    для Ані з 10 до 18»). A part that is not one of them goes to the decision anyway."""
+    found = _match_part(p.field.get("parts") or [], item.part) if item.part != ALL else None
+    return found is None or _said(str(found["label"]), _plain(text).split())
+
+
+def _part_question(i: int, item: Item, p: Plan, said: bool = True) -> list[Question]:
+    """`said` False: the part is not in the message — which one the message itself names
+    in other words, if any."""
     parts = p.field.get("parts") or []
-    if not parts or item.part in ("", ALL) or _match_part(parts, item.part):
+    if not parts or item.part in ("", ALL) or (said and _match_part(parts, item.part)):
         return []
     criteria = {str(part["code"]): str(part["label"]) for part in parts}
-    criteria[NONE] = "None of these"
-    return [
-        Question(
-            f"leadgen:part:{i}",
-            DecisionType.CHOICE,
-            f"Which {p.field.get('part_label') or 'part'} of «{p.field['label']}» does the "
-            f"person mean by '{item.part}' in item {i + 1} of 'items'?",
-            criteria,
-            neutral=NONE,
+    what = f"{p.field.get('part_label') or 'part'} of «{p.field['label']}»"
+    if said:
+        criteria[NONE] = "None of these"
+        text = f"Which {what} does the person mean by '{item.part}' in item {i + 1} of 'items'?"
+    else:
+        criteria[NONE] = "The message names none of them"
+        text = (
+            f"Which {what} does the person's 'message' itself name for item {i + 1} of "
+            "'items', in any words? A part only from earlier in the dialog does not count"
         )
-    ]
+    return [Question(f"leadgen:part:{i}", DecisionType.CHOICE, text, criteria, neutral=NONE)]
 
 
 def _resolve_part(i: int, item: Item, p: Plan, kind: str, decided: DecisionSet) -> Ask | None:

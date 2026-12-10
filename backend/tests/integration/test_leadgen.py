@@ -599,6 +599,56 @@ async def test_value_question_names_the_record_and_part_it_reads(
     assert leadgen.body("read")["part"] == "collect"
 
 
+def _sessions(leadgen: Leadgen, monkeypatch) -> None:
+    """The setting has parts: «вікно роботи» by session."""
+    sessions = {
+        **_describe("runner.day_limit"),
+        "label": "вікно роботи",
+        "parts": [{"code": "send", "label": "Відправка"}, {"code": "collect", "label": "Збір"}],
+        "part_label": "сесія",
+    }
+    catalog = leadgen.catalog
+    monkeypatch.setattr(leadgen, "catalog", lambda body: {**catalog(body), "fields": [sessions]})
+
+
+async def test_a_part_the_message_does_not_say_is_asked(
+    client, fake_llm, leadgen, services, monkeypatch
+):
+    _sessions(leadgen, monkeypatch)
+    decider = FakeDecider({"leadgen:field:*": "runner.day_limit", "leadgen:part:*": "none"})
+    services.extra["decider"] = decider
+    item = {"setting": "вікно роботи", "who": "Аня", "part": "Збір", "value": "40"}  # dialog's
+    asked = await say(client, fake_llm, "постав вікно роботи Ані 40", command("change", item))
+    assert asked["text"] == "Сесія для «вікно роботи»: «Відправка», «Збір»? Або «усі»."
+    assert "leadgen:part:0" in decider.asked()
+    assert "apply" not in leadgen.paths()
+    await press(client, asked, "say:1")
+    assert leadgen.body("apply")["changes"][0]["part"] == "send"
+
+
+async def test_a_part_said_in_other_words_comes_from_the_decision(
+    client, fake_llm, leadgen, services, monkeypatch
+):
+    _sessions(leadgen, monkeypatch)
+    decider = FakeDecider({"leadgen:field:*": "runner.day_limit", "leadgen:part:*": "send"})
+    services.extra["decider"] = decider
+    item = {"setting": "вікно роботи", "who": "Аня", "part": "Збір", "value": "40"}
+    await say(client, fake_llm, "розсилку Ані постав 40", command("change", item))
+    assert leadgen.body("apply")["changes"][0]["part"] == "send"
+
+
+async def test_a_part_said_in_another_case_needs_no_decision(
+    client, fake_llm, leadgen, services, monkeypatch
+):
+    _sessions(leadgen, monkeypatch)
+    decider = FakeDecider({"leadgen:field:*": "runner.day_limit"})
+    services.extra["decider"] = decider
+    item = {"setting": "вікно роботи", "who": "Аня", "part": "Збір", "value": "40"}
+    await say(client, fake_llm, "для збору Ані постав 40", command("change", item))
+    assert leadgen.body("apply")["changes"][0]["part"] == "collect"
+    assert "leadgen:part:0" not in decider.asked()
+
+
 async def test_value_question_without_a_read_names_the_record(
     client, fake_llm, leadgen, monkeypatch
 ):

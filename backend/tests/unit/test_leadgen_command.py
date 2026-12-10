@@ -12,6 +12,7 @@ from app.leadgen.understand import (
     Plan,
     Report,
     _account_said,
+    _part_said,
     _record_question,
     _resolve_record,
     answer,
@@ -184,3 +185,30 @@ def test_yes_is_the_only_option_and_no_answer_to_several():
     assert _chosen_answer({"choices": ["Аня", "Боря"]}, "так") is None
     assert _chosen_answer({"choices": ["Аня", "Боря"]}, "боря") == "Боря"
     assert _chosen_answer({"choices": []}, "30") is None
+
+
+# --- a part the message does not say: the LLM's guess from the dialog ----------------------
+
+WINDOW = {
+    "key": "schedule.window",
+    "label": "вікно роботи",
+    "parts": [{"code": "send", "label": "Відправка"}, {"code": "collect", "label": "Збір"}],
+}
+
+
+def _part(part: str, text: str) -> bool:
+    return _part_said(Item(part=part), Plan(WINDOW, [], None, None), text)
+
+
+def test_part_from_the_dialog_is_not_said():
+    assert not _part("Збір", "постав вікно роботи для Ані з 10 до 18")
+    assert not _part("collect", "постав вікно роботи для Ані з 10 до 18")
+
+
+def test_part_said_in_any_case_or_not_a_part_stays():
+    assert _part("Збір", "зміни збір Ані")
+    assert _part("collect", "для збору постав з 10")
+    assert _part("Відправка", "відправку Ані з 10 до 18")
+    assert _part("розсилка", "розсилку з 10")  # not a part: the decision reads it
+    assert _part("*", "усі сесії з 10")
+    assert _part("", "з 10 до 18")
