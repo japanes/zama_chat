@@ -16,6 +16,7 @@ from app.leadgen.understand import (
     _record_question,
     _resolve_record,
     answer,
+    names_other,
 )
 
 
@@ -212,3 +213,19 @@ def test_part_said_in_any_case_or_not_a_part_stays():
     assert _part("розсилка", "розсилку з 10")  # not a part: the decision reads it
     assert _part("*", "усі сесії з 10")
     assert _part("", "з 10 до 18")
+
+
+def test_another_part_or_record_in_the_message_is_a_new_command():
+    asked = Item(who="Аня", part="Відправка")
+    assert names_other(WINDOW, asked, Item(who="Аня", part="Збір"), "збір для Аня як у будні")
+    assert names_other(WINDOW, asked, Item(who="Боря", part="send"), "Борі з 10 до 18")
+    assert names_other(WINDOW, Item(who="Аня", part="*"), Item(part="collect"), "збору з 10")
+
+
+def test_the_asked_part_and_record_or_none_is_the_answer():
+    asked = Item(who="Аня", part="Відправка")
+    assert not names_other(WINDOW, asked, Item(who="Аня", part="send"), "відправку з 10 до 18")
+    assert not names_other(WINDOW, asked, Item(who="Боря", part="Збір"), "з 10 до 18")  # dialog's
+    assert not names_other(WINDOW, asked, Item(who="Ані", part=""), "Ані з 10 до 18")
+    stored = Item(who="розклад «Стандартний»", part="send")  # the record's button
+    assert not names_other(WINDOW, stored, Item(who="Стандартний"), "стандартний з 10")

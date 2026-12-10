@@ -891,6 +891,31 @@ async def test_another_setting_typed_to_the_value_question_is_a_new_command(
     assert leadgen.values[("runner.day_limit", 1)] == 5
 
 
+async def test_another_part_typed_to_the_value_question_is_a_new_command(
+    client, fake_llm, leadgen, services, monkeypatch
+):
+    _sessions(leadgen, monkeypatch)
+    services.extra["decider"] = FakeDecider({"leadgen:field:*": "runner.day_limit"})
+    item = {"setting": "вікно роботи", "who": "Аня", "part": "Відправка"}
+    await say(client, fake_llm, "зміни відправку Ані", command("change", item))
+    assert "apply" not in leadgen.paths()
+    said = command("change", {**item, "part": "Збір", "value": "40"})
+    await say(client, fake_llm, "для збору Ані постав 40", said)
+    assert leadgen.body("apply")["changes"] == [
+        {"field": "runner.day_limit", "object": 1, "part": "collect", "value": "40"}
+    ]
+
+
+async def test_another_record_typed_to_the_value_question_is_a_new_command(
+    client, fake_llm, leadgen
+):
+    await say(client, fake_llm, "зміни ліміт Ані", command("change", {"who": "Аня"}))
+    said = command("change", {"setting": "ліміт", "who": "Боря", "value": "30"})
+    await say(client, fake_llm, "Борі 30", said)
+    assert leadgen.values[("runner.day_limit", 2)] == 30
+    assert leadgen.values[("runner.day_limit", 1)] == 5
+
+
 async def test_a_long_list_of_options_is_still_buttons(
     client, fake_llm, leadgen, services, monkeypatch
 ):

@@ -54,6 +54,7 @@ from app.leadgen.understand import (
     Understood,
     answer,
     named_field,
+    names_other,
     plan,
     understand,
 )
@@ -350,7 +351,7 @@ async def _respond(turn: Turn, text: str) -> Reply:
     catalog = Catalog(await turn.client.catalog(turn.actor, actor_key(turn.actor)))
     dialog = [{"role": "person" if m.role == USER else "bot", "text": m.text} for m in turn.recent]
     command = await understand(turn.services, catalog, dialog, text)
-    if asked and (value := _typed_value(asked, command, catalog)):
+    if asked and (value := _typed_value(asked, command, catalog, text)):
         return await _answered(turn, asked, value, catalog)
     if command.kind in ("yes", "no"):
         if pending is None:
@@ -430,17 +431,21 @@ def _chosen_answer(asked: dict[str, Any], word: str) -> str | None:
     return said
 
 
-def _typed_value(asked: dict[str, Any], command: Command, catalog: Catalog) -> str:
+def _typed_value(asked: dict[str, Any], command: Command, catalog: Catalog, text: str) -> str:
     """The new value typed to «Яке нове значення?», as the LLM wrote it: the one item of a
     change with a value, its setting not another one by key or by name (the LLM writes it
-    in words). Another command is not an answer: ""."""
+    in words), the message naming no other part or record. Another command is not an
+    answer: ""."""
     if asked.get("slot") != "value" or command.kind != "change" or len(command.items) != 1:
         return ""
     item = command.items[0]
     keys, n = asked.get("keys") or [], asked.get("item", -1)
     key = keys[n] if 0 <= n < len(keys) else ""
     other = item.setting if item.setting in catalog.fields else named_field(catalog, item.setting)
-    if (other and other != key) or not item.value:
+    if (other and other != key) or not item.value or key not in catalog.fields:
+        return ""
+    was = Command.of(asked.get("command")).items
+    if n >= len(was) or names_other(catalog.fields[key], was[n], item, text):
         return ""
     return item.value
 

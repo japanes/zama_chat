@@ -737,6 +737,23 @@ def _part_said(item: Item, p: Plan, text: str) -> bool:
     return found is None or _said(str(found["label"]), _plain(text).split())
 
 
+def names_other(field: dict[str, Any], asked: Item, item: Item, text: str) -> bool:
+    """The message itself names a part or a record other than the asked command's («…збір
+    для Ані…» typed to «Яке нове значення?» of «Відправка»): a new command, not the value
+    asked for."""
+    words = _plain(text).split()
+    parts = field.get("parts") or []
+    part = _match_part(parts, item.part) if item.part not in ("", ALL) else None
+    if part is not None and _said(str(part["label"]), words):
+        was = _match_part(parts, asked.part) if asked.part not in ("", ALL) else None
+        if was is None or was["code"] != part["code"]:
+            return True
+    who, was = _record_word(item.who), _record_word(asked.who)
+    if item.who in ("", ALL) or not _said(who, words):
+        return False
+    return not (_said(was, who.split()) or _said(who, was.split()))  # «Ані» is «Аня»
+
+
 def _part_question(i: int, item: Item, p: Plan, said: bool = True) -> list[Question]:
     """`said` False: the part is not in the message — which one the message itself names
     in other words, if any."""
