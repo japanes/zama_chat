@@ -269,7 +269,9 @@ LEADGEN_COMMAND: dict[str, Any] = {
         "written as 'records' lists it when the words name one of them in any grammatical "
         "case or short form ('Ані', 'Петру' for 'Аня', 'Петро'); as the person said it when "
         "none of them fits; '*' when they said all of them; an empty string when they did "
-        "not say",
+        "not say. A record of another kind named for the setting (an account for a setting "
+        "of a schedule: 'вікно роботи для Петра') stays that record's name ('Петро'), even "
+        "when the dialog shows whose schedule it is: the bot finds it and says so",
         "'part' is the part of the setting ('parts' of the setting: a channel, a kind of "
         "window) as the person said it; '*' for all parts; an empty string when not said or "
         "the setting has no parts",

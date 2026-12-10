@@ -354,7 +354,10 @@ async def _respond(turn: Turn, text: str) -> Reply:
     if understood.unavailable:
         return Reply(texts.unavailable(understood.unavailable), links=pages or admin)
     if understood.ask:
-        return Reply(understood.ask, buttons=_say_buttons(understood.choices))
+        text = understood.ask
+        if understood.value_of is not None:
+            text = await _which_value(turn, catalog, understood.value_of)
+        return Reply(text, buttons=_say_buttons(understood.choices))
     if command.kind == "read":
         reply = await _read(turn, understood.plans)
     elif command.kind == "undo":
@@ -362,6 +365,29 @@ async def _respond(turn: Turn, text: str) -> Reply:
     else:
         reply = await _change(turn, catalog, understood.plans)
     return _with_notes(reply, understood.plans)
+
+
+async def _which_value(turn: Turn, catalog: Catalog, p: Plan) -> str:
+    """«Зараз «вікно роботи» · розклад «Стандартний» · Збір: …» and the question: the person
+    sees which record and part they change and what is there now."""
+    target = catalog.target(p.field)
+    obj = p.objects[0] if len(p.objects) == 1 and p.objects[0] != ALL else None
+    part = p.part if p.part not in (None, ALL) else None
+    where = []
+    if target and obj is not None:
+        found = next((o for o in catalog.objects(p.field) if str(o["id"]) == str(obj)), None)
+        where.append(texts.record(target["label"], found["name"] if found else str(obj)))
+    if part:
+        labels = {str(x["code"]): str(x["label"]) for x in p.field.get("parts") or []}
+        where.append(labels.get(part, part))
+    if (target and obj is None) or p.part == ALL:
+        return texts.which_value(p.field, where)  # several values: no one «зараз»
+    body = {"actor": turn.actor, "field": p.field["key"], "object": obj, "part": part}
+    try:
+        data = await turn.client.call("read", body)
+    except LeadgenError:
+        return texts.which_value(p.field, where)
+    return texts.which_value(p.field, where, texts.read(data))
 
 
 def _with_notes(reply: Reply, plans: list[Plan]) -> Reply:

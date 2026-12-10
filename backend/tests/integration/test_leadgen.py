@@ -572,7 +572,40 @@ async def test_change_without_a_record_asks_for_whom(client, fake_llm, leadgen):
 
 async def test_change_without_a_value_asks_for_it(client, fake_llm, leadgen):
     bot = await say(client, fake_llm, "зміни ліміт Ані", command("change", {"who": "Аня"}))
-    assert bot["text"] == "Яке нове значення для «Ліміт на день»?"
+    assert bot["text"] == "Зараз «Ліміт на день» · виконавець «Аня»: 5\n\nЯке нове значення?"
+
+
+async def test_value_question_names_the_record_and_part_it_reads(
+    client, fake_llm, leadgen, monkeypatch
+):
+    sessions = {
+        **_describe("runner.day_limit"),
+        "label": "вікно роботи",
+        "parts": [{"code": "send", "label": "Відправка"}, {"code": "collect", "label": "Збір"}],
+        "part_label": "сесія",
+    }
+    catalog = leadgen.catalog
+    monkeypatch.setattr(leadgen, "catalog", lambda body: {**catalog(body), "fields": [sessions]})
+    value = {"object": {"id": 1, "name": "Аня", "kind": KIND}, "part": "collect"}
+    value |= {"part_label": "Збір", "value": None, "shown": "Пн–Пт 09:00–18:00", "url": ""}
+    monkeypatch.setattr(
+        leadgen, "read", lambda body: {"label": "вікно роботи", "values": [value], "url": ""}
+    )
+    item = {"setting": "runner.day_limit", "who": "Аня", "part": "collect"}
+    bot = await say(client, fake_llm, "зміни збір Ані", command("change", item))
+    assert bot["text"] == (
+        "Зараз «вікно роботи» · виконавець «Аня» · Збір: Пн–Пт 09:00–18:00\n\nЯке нове значення?"
+    )
+    assert leadgen.body("read")["part"] == "collect"
+
+
+async def test_value_question_without_a_read_names_the_record(
+    client, fake_llm, leadgen, monkeypatch
+):
+    refused = httpx.Response(422, json={"error": "Не прочитати"})
+    monkeypatch.setattr(leadgen, "read", lambda body: refused)
+    bot = await say(client, fake_llm, "зміни ліміт Ані", command("change", {"who": "Аня"}))
+    assert bot["text"] == "Яке нове значення для «Ліміт на день» (виконавець «Аня»)?"
 
 
 async def test_unknown_record_is_named_back(client, fake_llm, leadgen, services):
@@ -883,6 +916,29 @@ async def test_read_of_one_record_with_equal_parts_names_the_record(
     said = command("read", {"setting": "runner.day_limit", "who": "Аня"})
     bot = await say(client, fake_llm, "Який ліміт у Ані?", said)
     assert bot["text"] == "«Обсяг дня» · виконавець «Аня»: без обмеження"
+
+
+async def test_read_of_one_record_names_it_once_and_lists_its_parts(
+    client, fake_llm, leadgen, monkeypatch
+):
+    values = [
+        {"object": {"id": 1, "name": "Стандартний", "kind": "розклад"}, "part": code}
+        | {"part_label": label, "value": None, "shown": shown, "effective": shown, "url": ""}
+        for code, label, shown in (
+            ("send", "Відправка", "Пн–Пт 10:00–16:30"),
+            ("collect", "Збір", "Пн–Пт 09:00–18:00"),
+        )
+    ]
+    monkeypatch.setattr(
+        leadgen, "read", lambda body: {"label": "вікно роботи", "values": values, "url": ""}
+    )
+    said = command("read", {"setting": "runner.day_limit", "who": "Аня"})
+    bot = await say(client, fake_llm, "покажи вікно роботи", said)
+    assert bot["text"] == (
+        "«вікно роботи» · розклад «Стандартний»:\n"
+        "• Відправка: Пн–Пт 10:00–16:30\n"
+        "• Збір: Пн–Пт 09:00–18:00"
+    )
 
 
 async def test_read_adds_what_acts_in_lead_gens_words(client, fake_llm, leadgen, monkeypatch):

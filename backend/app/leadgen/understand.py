@@ -190,6 +190,7 @@ class Ask:
 
     text: str
     choices: list[str] = field(default_factory=list)
+    value_of: "Plan | None" = None  # the question is for this plan's new value
 
 
 def _ask(text: str, choices: list[str]) -> Ask:
@@ -203,6 +204,7 @@ class Understood:
     ask: str = ""  # a question for the person instead of doing anything
     choices: list[str] = field(default_factory=list)  # the question's options, as said
     unavailable: list[str] = field(default_factory=list)  # the person's words for a setting
+    value_of: Plan | None = None  # `ask` is for this plan's new value: flow adds the current one
 
 
 class Catalog:
@@ -394,7 +396,7 @@ async def plan(services: "Services", catalog: Catalog, command: Command, text: s
         elif guess:
             left_out = left_out or ask
         else:
-            out.ask, out.choices = ask.text, ask.choices
+            out.ask, out.choices, out.value_of = ask.text, ask.choices, ask.value_of
             return out
     if not out.plans and left_out:
         out.ask, out.choices = left_out.text, left_out.choices
@@ -693,7 +695,9 @@ def _resolve_value(item: Item, p: Plan, kind: str) -> Ask | None:
         return None
     if not item.value:
         options = [str(o["label"]) for o in p.field.get("options") or []]
-        return _ask(texts.which_value(p.field), options if p.field.get("kind") == "choice" else [])
+        ask = _ask(texts.which_value(p.field), options if p.field.get("kind") == "choice" else [])
+        ask.value_of = p
+        return ask
     p.value = parse_value(item.value)
     return None
 

@@ -93,11 +93,16 @@ def which_part(field: dict[str, Any], labels: list[str], said: str = "") -> str:
     return f"{missed}{what} для «{field['label']}» — напишіть, будь ласка."
 
 
-def which_value(field: dict[str, Any]) -> str:
+def which_value(field: dict[str, Any], where: list[str] | None = None, now: str = "") -> str:
+    """`where`: the record with its kind and the part («розклад «Стандартний»», «Збір»);
+    `now`: lead_gen's read of the current value, which names them itself."""
     options = [o["label"] for o in field.get("options") or []]
+    named = [w for w in where or [] if w]
+    what = "" if now else f" для «{field['label']}»" + (f" ({' · '.join(named)})" if named else "")
+    head = f"Зараз {now}\n\n" if now else ""
     if options and field.get("kind") in ("choice", "multi"):
-        return f"Яке нове значення для «{field['label']}»: {_names(options)}?"
-    return f"Яке нове значення для «{field['label']}»?"
+        return f"{head}Яке нове значення{what}: {_names(options)}?"
+    return f"{head}Яке нове значення{what}?"
 
 
 def unavailable(words: list[str]) -> str:
@@ -247,6 +252,19 @@ def read(data: dict[str, Any]) -> str:
         }
         whom = f" · {names.pop()}" if len(names) == 1 else " у всіх"  # one record: its parts
         return f"«{label}»{whom}: {value_line({**values[0], 'object': None, 'part_label': ''})[2:]}"
+    names = {
+        record(v["object"].get("kind") or "", v["object"]["name"])
+        for v in values
+        if v.get("object")
+    }
+    if len(names) == 1 and all(v.get("object") for v in values):  # one record: named once
+        whom = names.pop()
+        lines = [value_line({**v, "object": None}) for v in values]
+        if len(lines) == 1:
+            return (
+                f"«{label}» · {whom}{' · ' if values[0].get('part_label') else ': '}{lines[0][2:]}"
+            )
+        return f"«{label}» · {whom}:\n" + "\n".join(lines)
     kinds = {(v.get("object") or {}).get("kind") or "" for v in values}
     if len(kinds) == 1 and (kind := kinds.pop()):  # one kind: said once, «(акаунт)»
         return f"«{label}» ({kind}):\n" + "\n".join(value_line(v, kind=False) for v in values)
