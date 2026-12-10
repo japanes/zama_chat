@@ -7,11 +7,16 @@ catalog; an unsure answer makes the bot ask. Without a rule of its own a `leadge
 question is asked with the threshold 0.7 and below it the bot asks (ask_client).
 
 What can not be done without the person (no record named for a change, two records fit,
-no value) comes back as a question for them (`Plan.ask`); the next message is understood
-again with the dialog, so the command and the answer are read together.
+no value) comes back as a question for them (`Understood.ask`), its options as buttons
+(`Understood.choices`); the next message is understood again with the dialog, so the
+command and the answer are read together. A message that is a setting's name (a letter off
+is fine) is that setting without a decision: it is the answer to «Яке саме налаштування».
+A «покажи» with an unsure setting shows the likely ones instead of asking.
 """
 
+import difflib
 import json
+import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -40,6 +45,9 @@ RECORDS_PER_KIND = 100
 OPTIONS_PER_SETTING = 60
 THRESHOLD = 0.7
 PAGES_SHOWN = 3  # links of a «де подивитись»
+LIKELY_SHOWN = 3  # settings named in «Яке саме налаштування», shown for an unsure «покажи»
+CHOICES = 8  # options of a question shown as buttons; more — only in the text
+WORD_MATCH = 0.75  # a word of a setting's name typed a letter off («акаунт») still counts
 
 DEFAULT_PROMPT = PromptText(LEADGEN_COMMAND_KEY, 0, to_text(LEADGEN_COMMAND))
 
@@ -176,10 +184,23 @@ class Plan:
 
 
 @dataclass
+class Ask:
+    """A question for the person; `choices` — its options, each one a button."""
+
+    text: str
+    choices: list[str] = field(default_factory=list)
+
+
+def _ask(text: str, choices: list[str]) -> Ask:
+    return Ask(text, choices if len(choices) <= CHOICES else [])
+
+
+@dataclass
 class Understood:
     command: Command
     plans: list[Plan] = field(default_factory=list)
     ask: str = ""  # a question for the person instead of doing anything
+    choices: list[str] = field(default_factory=list)  # the question's options, as said
     unavailable: list[str] = field(default_factory=list)  # the person's words for a setting
 
 
@@ -317,48 +338,87 @@ async def leadgen_policy(services: "Services") -> DecisionPolicy:
 
 async def plan(services: "Services", catalog: Catalog, command: Command, text: str) -> Understood:
     """The command's items → lead_gen's fields, records and parts; the first thing that
-    needs the person becomes `ask`."""
+    needs the person becomes `ask`. A «покажи» whose setting is unsure shows each likely
+    one (`guess`): one whose record or part does not fit is left out, not asked about."""
     out = Understood(command)
     if command.kind not in SETTING_KINDS or not command.items:
         return out
     policy = await leadgen_policy(services)
     ctx = DecideContext(tenant_id=None, policy=policy)
     keys = await _pick_fields(services, catalog, command, text, ctx)
+    found: list[tuple[Item, Plan, bool]] = []  # an item, its plan, whether it is a guess
     for item, key in zip(command.items, keys, strict=True):
-        if isinstance(key, list):  # unsure: the likely ones
-            out.ask = texts.which_setting([catalog.fields[k]["label"] for k in key])
+        if isinstance(key, list) and command.kind != "read":  # unsure: ask
+            labels = [catalog.fields[k]["label"] for k in key]
+            out.ask, out.choices = texts.which_setting(labels), labels
             return out
         if key is None:
             out.unavailable.append(item.setting or text)
             continue
-        f = catalog.fields[key]
-        out.plans.append(Plan(f, [], None, None, item.start, item.until, item.after))
+        for k in key if isinstance(key, list) else [key]:
+            f = catalog.fields[k]
+            p = Plan(f, [], None, None, item.start, item.until, item.after)
+            found.append((item, p, isinstance(key, list)))
     if out.unavailable:
         return out
     # records and parts: exact matches first, the decisions for the rest
     questions: list[Question] = []
-    for i, (item, p) in enumerate(zip(command.items, out.plans, strict=True)):
+    for i, (item, p, _) in enumerate(found):
         questions += _record_question(i, item, p, catalog)
         questions += _part_question(i, item, p)
-    state = to_text({"message": text, "items": [_item_state(it, catalog) for it in command.items]})
+    items = [{**item.to_dict(), "setting": p.field["label"]} for item, p, _ in found]
+    state = to_text({"message": text, "items": items})
     decided = await run_decisions(services, state, questions, ctx) if questions else DecisionSet()
-    for i, (item, p) in enumerate(zip(command.items, out.plans, strict=True)):
+    left_out: Ask | None = None  # the question of the first guess left out
+    for i, (item, p, guess) in enumerate(found):
         ask = _resolve_record(i, item, p, catalog, command.kind, decided)
         ask = ask or _resolve_part(i, item, p, command.kind, decided)
         ask = ask or _resolve_value(item, p, command.kind)
-        if ask:
-            out.ask = ask
+        if ask is None:
+            out.plans.append(p)
+        elif guess:
+            left_out = left_out or ask
+        else:
+            out.ask, out.choices = ask.text, ask.choices
             return out
+    if not out.plans and left_out:
+        out.ask, out.choices = left_out.text, left_out.choices
     return out
 
 
 # --- the setting -------------------------------------------------------------------
 
 
+def _plain(text: str) -> str:
+    return " ".join(re.sub(r"[^\w\s]", " ", text.casefold()).split())
+
+
+def _same_words(said: list[str], label: list[str]) -> bool:
+    return len(said) == len(label) and all(
+        a == b or difflib.SequenceMatcher(None, a, b).ratio() >= WORD_MATCH
+        for a, b in zip(said, label, strict=True)
+    )
+
+
+def named_field(catalog: Catalog, text: str) -> str | None:
+    """The setting whose name the message is: its words in its order, a letter off in a
+    word is fine («Ліміт на день для одного акаунт»); a word missing or another one — not
+    («ліміт на для одного акаунта» is a day's or a week's). Two names fit — None."""
+    said = _plain(text).split()
+    if not said:
+        return None
+    keys = [k for k, f in catalog.fields.items() if _same_words(said, _plain(f["label"]).split())]
+    return keys[0] if len(keys) == 1 else None
+
+
 async def _pick_fields(
     services: "Services", catalog: Catalog, command: Command, text: str, ctx: DecideContext
 ) -> list[str | list[str] | None]:
-    """A key of the catalog per item; None — none fits; a list — unsure, the likely ones."""
+    """A key of the catalog per item; None — none fits; a list — unsure, the likely ones
+    (those the model did not rule out)."""
+    named = named_field(catalog, text) if len(command.items) == 1 else None
+    if named:
+        return [named]
     criteria = {k: catalog.criterion(f) for k, f in catalog.fields.items()}
     if len(criteria) >= MAX_CHOICE_OPTIONS:  # too many to ask: the LLM's key, if any
         return [i.setting if i.setting in catalog.fields else None for i in command.items]
@@ -380,9 +440,9 @@ async def _pick_fields(
     for i, item in enumerate(command.items):
         key = f"leadgen:field:{i}"
         if decided.is_unsure(key):
-            answer = decided.answers[key]
-            likely = sorted(answer.probabilities, key=lambda k: -answer.probabilities[k])
-            likely = [k for k in likely if k in catalog.fields][:3]
+            chance = decided.answers[key].probabilities
+            likely = [k for k in sorted(chance, key=lambda k: -chance[k]) if k in catalog.fields]
+            likely = ([k for k in likely if chance[k] > 0] or likely)[:LIKELY_SHOWN]
             if not likely and item.setting in catalog.fields:
                 likely = [item.setting]
             out.append(likely or None)
@@ -434,24 +494,26 @@ def _record_question(i: int, item: Item, p: Plan, catalog: Catalog) -> list[Ques
 
 def _resolve_record(
     i: int, item: Item, p: Plan, catalog: Catalog, kind: str, decided: DecisionSet
-) -> str:
+) -> Ask | None:
     target = catalog.target(p.field)
     if target is None:
-        return ""
+        return None
     objects = catalog.objects(p.field)
     if item.who == ALL:
         p.objects = [ALL]
-        return ""
+        return None
     if not item.who:
+        names = [o["name"] for o in objects]
         if len(objects) == 1:
             p.objects = [objects[0]["id"]]
         elif kind == "change":
-            return texts.for_whom(p.field["label"], target["label"], [o["name"] for o in objects])
-        return ""
+            choices = [*names, texts.TO_ALL] if names else []
+            return _ask(texts.for_whom(p.field["label"], target["label"], names), choices)
+        return None
     found = _match_record(objects, item.who)
     if found is None and len(objects) >= MAX_CHOICE_OPTIONS:
         p.objects = [item.who]
-        return ""
+        return None
     if found is None:
         key = f"leadgen:object:{i}"
         if decided.is_unsure(key):
@@ -460,13 +522,15 @@ def _resolve_record(
             names = {str(o["id"]): o["name"] for o in objects}
             ids = [k for k in sorted(chance, key=lambda k: -chance[k]) if k in names]
             fit = [k for k in ids if chance[k] > 0] or ids  # without those the model ruled out
-            return texts.which_record(item.who, [names[k] for k in fit][:3])
+            likely = [names[k] for k in fit][:3]
+            return _ask(texts.which_record(item.who, likely), likely)
         value = decided.value(key)
         found = next((o for o in objects if str(o["id"]) == value), None)
     if found is None:
-        return texts.no_record(target["label"], item.who, [o["name"] for o in objects])
+        names = [o["name"] for o in objects]
+        return _ask(texts.no_record(target["label"], item.who, names), names)
     p.objects = [found["id"]]
-    return ""
+    return None
 
 
 # --- the part ----------------------------------------------------------------------
@@ -498,46 +562,49 @@ def _part_question(i: int, item: Item, p: Plan) -> list[Question]:
     ]
 
 
-def _resolve_part(i: int, item: Item, p: Plan, kind: str, decided: DecisionSet) -> str:
+def _resolve_part(i: int, item: Item, p: Plan, kind: str, decided: DecisionSet) -> Ask | None:
     parts = p.field.get("parts")
     if parts is None and not p.field.get("part_label"):
-        return ""  # the setting has no parts
+        return None  # the setting has no parts
     if item.part == ALL:
         p.part = ALL
-        return ""
+        return None
     if not parts:  # parts lead_gen reads from the words (a day of the curve)
         if item.part:
             p.part = item.part
         elif kind == "change":
-            return texts.which_part(p.field, [])
-        return ""
+            return _ask(texts.which_part(p.field, []), [])
+        return None
+    labels = [str(x["label"]) for x in parts]
     if not item.part:
         if len(parts) == 1:
             p.part = str(parts[0]["code"])
         elif kind == "change":
-            return texts.which_part(p.field, [str(x["label"]) for x in parts])
-        return ""
+            return _ask(texts.which_part(p.field, labels), [*labels, texts.EVERY_PART])
+        return None
     found = _match_part(parts, item.part)
     if found is None:
         key = f"leadgen:part:{i}"
         if decided.is_unsure(key) or decided.value(key) in (None, NONE):
-            return texts.which_part(p.field, [str(x["label"]) for x in parts], item.part)
+            text = texts.which_part(p.field, labels, item.part)
+            return _ask(text, [*labels, texts.EVERY_PART])
         p.part = decided.value(key)
-        return ""
+        return None
     p.part = str(found["code"])
-    return ""
+    return None
 
 
 # --- the value ---------------------------------------------------------------------
 
 
-def _resolve_value(item: Item, p: Plan, kind: str) -> str:
+def _resolve_value(item: Item, p: Plan, kind: str) -> Ask | None:
     if kind != "change":
-        return ""
+        return None
     if not item.value:
-        return texts.which_value(p.field)
+        options = [str(o["label"]) for o in p.field.get("options") or []]
+        return _ask(texts.which_value(p.field), options if p.field.get("kind") == "choice" else [])
     p.value = parse_value(item.value)
-    return ""
+    return None
 
 
 def parse_value(text: str) -> Any:

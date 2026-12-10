@@ -639,7 +639,106 @@ async def test_unsure_setting_is_asked_about(client, fake_llm, leadgen, services
     said = command("change", {"setting": "runner.day_limit", "who": "Аня", "value": "30"})
     bot = await say(client, fake_llm, "Ані 30", said)
     assert bot["text"].startswith("Ви про «Ліміт на день»?")
+    assert bot["buttons"] == [{"action": "say:1", "label": "Ліміт на день"}]
     assert "apply" not in leadgen.paths()
+
+
+class TornFieldDecider(FakeDecider):
+    """Unsure which setting: the day limit or «Увімкнено», not «none»."""
+
+    async def decide(self, state, questions, ctx):
+        result = await super().decide(state, questions, ctx)
+        for answer in result.answers.values():
+            if answer.key.startswith("leadgen:field"):
+                answer.probabilities = {"runner.day_limit": 0.5, "runner.enabled": 0.4, "none": 0.1}
+        return result
+
+
+async def test_read_of_an_unsure_setting_shows_the_likely_ones(client, fake_llm, leadgen, services):
+    services.extra["decider"] = TornFieldDecider(
+        {"leadgen:field:*": "runner.day_limit"}, unsure={"leadgen:field:*": BelowAction.ASK_CLIENT}
+    )
+    said = command("read", {"setting": "runner.day_limit"})
+    bot = await say(client, fake_llm, "що там з лімітами?", said)
+    assert bot["text"].startswith("«Ліміт на день» у всіх: 5\n\n«Увімкнено»")
+    read = [b["field"] for path, b in leadgen.calls if path == "read"]
+    assert read == ["runner.day_limit", "runner.enabled"]
+    assert bot["buttons"] == []
+
+
+async def test_change_of_an_unsure_setting_offers_the_likely_ones(
+    client, fake_llm, leadgen, services
+):
+    services.extra["decider"] = TornFieldDecider(
+        {"leadgen:field:*": "runner.day_limit"}, unsure={"leadgen:field:*": BelowAction.ASK_CLIENT}
+    )
+    said = command("change", {"setting": "runner.day_limit", "who": "Аня", "value": "30"})
+    bot = await say(client, fake_llm, "Ані 30", said)
+    assert bot["text"] == "Яке саме налаштування: «Ліміт на день», «Увімкнено»?"
+    assert bot["buttons"] == [
+        {"action": "say:1", "label": "Ліміт на день"},
+        {"action": "say:2", "label": "Увімкнено"},
+    ]
+
+
+async def test_a_settings_name_with_a_slip_is_that_setting(client, fake_llm, leadgen, services):
+    decider = FakeDecider(
+        {"leadgen:field:*": "runner.enabled"}, unsure={"leadgen:*": BelowAction.ASK_CLIENT}
+    )
+    services.extra["decider"] = decider
+    bot = await say(client, fake_llm, "Ліміт на ден", command("read", {"setting": "ліміт"}))
+    assert bot["text"] == "«Ліміт на день» у всіх: 5"
+    assert decider.asked() == []
+
+
+@pytest.mark.parametrize("text", ["Ліміт на день", "Ліміт день", "Ліміт на день Ані"])
+async def test_a_name_of_two_settings_or_not_a_name_goes_through_the_decision(
+    client, fake_llm, leadgen, services, monkeypatch, text
+):
+    twin = {**_describe("runner.day_limit"), "key": "runner.day_cap", "label": "Ліміт на день"}
+    catalog = leadgen.catalog
+    fields = lambda body: [*catalog(body)["fields"], twin]  # noqa: E731
+    monkeypatch.setattr(leadgen, "catalog", lambda body: {**catalog(body), "fields": fields(body)})
+    decider = FakeDecider({"leadgen:field:*": "runner.day_limit"})
+    services.extra["decider"] = decider
+    await say(client, fake_llm, text, command("read", {"setting": "ліміт"}))
+    assert decider.asked()[:1] == ["leadgen:field:0"]
+
+
+async def test_options_of_a_question_are_buttons_that_say_them(client, fake_llm, leadgen):
+    asked = await say(
+        client, fake_llm, "ліміт 30", command("change", {"setting": "x", "value": "30"})
+    )
+    assert asked["buttons"] == [
+        {"action": "say:1", "label": "Аня"},
+        {"action": "say:2", "label": "Боря"},
+        {"action": "say:3", "label": "всім"},
+    ]
+    item = {"setting": "runner.day_limit", "who": "Аня", "value": "30"}
+    fake_llm.push(chat_reply(json.dumps(command("change", item), ensure_ascii=False)))
+    done = await press(client, asked, "say:1")
+    assert leadgen.values[("runner.day_limit", 1)] == 30
+    assert "Аня" in done["text"]
+    said = [m for m in await history(client) if m["role"] == "user"][-1]
+    assert said["text"] == "Аня"
+    question = next(m for m in await history(client) if m["id"] == asked["id"])
+    assert question["buttons"] == []  # answered: the options go
+
+
+async def test_a_typed_answer_drops_the_options(client, fake_llm, leadgen):
+    asked = await say(
+        client, fake_llm, "ліміт 30", command("change", {"setting": "x", "value": "30"})
+    )
+    item = {"setting": "runner.day_limit", "who": "Боря", "value": "30"}
+    await say(client, fake_llm, "Борі", command("change", item))
+    question = next(m for m in await history(client) if m["id"] == asked["id"])
+    assert question["buttons"] == []
+    r = await client.post(
+        "/v1/leadgen/button",
+        json={"actor": ANNA, "message_id": asked["id"], "action": "say:1"},
+        headers=HEADERS,
+    )
+    assert r.status_code == 404
 
 
 async def test_setting_outside_the_list_is_unavailable(client, fake_llm, leadgen, services):

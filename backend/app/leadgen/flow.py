@@ -77,6 +77,7 @@ LABELS = {
 }
 ANSWER_ACTIONS = {"yes", "no", "back", "keep", "pick"}  # buttons that answer `pending`
 PICK = "pick:"
+SAY = "say:"  # an option of the bot's question: pressing it says its words for the person
 PICK_OPTIONS = 9  # the changes listed to choose from: buttons 1…9
 HISTORY_LIMIT = 50  # changes of one setting read from lead_gen's journal
 ROLLBACK_KEYS = 30  # settings (records, parts) looked up for one «верни як було»
@@ -178,6 +179,11 @@ async def on_button(
         raise NotFound("leadgen.message_not_found")
     buttons = (message.data or {}).get("buttons") or []
     label = next((b["label"] for b in buttons if b.get("action") == action), None)
+    if action.startswith(SAY):  # the words as if typed: understood with the dialog
+        if label is None:  # the question is answered already
+            raise NotFound("leadgen.message_not_found")
+        said = label
+        return await _turn(services, actor, said, lambda turn: _respond(turn, said))
     label = label or LABELS.get(action) or action.removeprefix(PICK)
 
     async def respond(turn: Turn) -> Reply:
@@ -250,6 +256,10 @@ async def _turn(
         old = (dialog.state or {}).get("pending")
         if old and old.get("message_id"):
             await _drop_buttons(session, old["message_id"], ANSWER_ACTIONS)
+        for m in recent:  # the options of a question asked before: answered or passed by
+            shown = [str(b.get("action")) for b in (m.data or {}).get("buttons") or []]
+            if any(a.startswith(SAY) for a in shown):
+                await _drop_buttons(session, str(m.id), {SAY.rstrip(":")})
         for message_id in reply.undone:
             await _drop_buttons(session, message_id, {"undo"}, undone=True)
         state = {k: v for k, v in (dialog.state or {}).items() if k != "pending"}
@@ -344,12 +354,16 @@ async def _respond(turn: Turn, text: str) -> Reply:
     if understood.unavailable:
         return Reply(texts.unavailable(understood.unavailable), links=pages or admin)
     if understood.ask:
-        return Reply(understood.ask)
+        return Reply(understood.ask, buttons=_say_buttons(understood.choices))
     if command.kind == "read":
         return await _read(turn, understood.plans)
     if command.kind == "undo":
         return await _rollback(turn, catalog, understood.plans)
     return await _change(turn, catalog, understood.plans)
+
+
+def _say_buttons(choices: list[str]) -> list[dict[str, str]]:
+    return [{"action": f"{SAY}{n}", "label": c} for n, c in enumerate(choices, 1)]
 
 
 # --- report ----------------------------------------------------------------------------

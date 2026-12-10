@@ -4,6 +4,8 @@ from datetime import date, datetime
 from typing import Any
 
 NAMES_SHOWN = 10
+TO_ALL = "всім"  # the answer to «Для кого змінити…»: every record
+EVERY_PART = "усі"  # the answer to «Сесія для…»: every part
 WEEKDAYS = ("пн", "вт", "ср", "чт", "пт", "сб", "нд")
 
 
@@ -22,7 +24,7 @@ def which_setting(labels: list[str]) -> str:
 def for_whom(label: str, target: str, names: list[str]) -> str:
     if not names:
         return f"Для «{label}» потрібен запис «{target}», а їх ще немає."
-    return f"Для кого змінити «{label}»? {target.capitalize()}: {_names(names)}. Або «всім»."
+    return f"Для кого змінити «{label}»? {target.capitalize()}: {_names(names)}. Або «{TO_ALL}»."
 
 
 def which_record(said: str, names: list[str]) -> str:
@@ -44,7 +46,7 @@ def which_part(field: dict[str, Any], labels: list[str], said: str = "") -> str:
     what = what[:1].upper() + what[1:]
     missed = f"Не знайшов «{said}». " if said else ""
     if labels:
-        return f"{missed}{what} для «{field['label']}»: {_names(labels)}? Або «усі»."
+        return f"{missed}{what} для «{field['label']}»: {_names(labels)}? Або «{EVERY_PART}»."
     return f"{missed}{what} для «{field['label']}» — напишіть, будь ласка."
 
 

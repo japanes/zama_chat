@@ -40,7 +40,7 @@ WEBHOOK_JOB = "leadgen_telegram_webhook"
 SECRET_HEADER = "X-Telegram-Bot-Api-Secret-Token"
 UPDATES = ["message", "callback_query"]
 # callback_data (Telegram keeps up to 64 bytes): lg:<the bot's message>:<button>
-CALLBACK = re.compile(r"^lg:([0-9a-f-]{36}):(undo|yes|no|back|keep|pick:[1-9])$")
+CALLBACK = re.compile(r"^lg:([0-9a-f-]{36}):(undo|yes|no|back|keep|(?:pick|say):[1-9])$")
 HELLO = re.compile(r"^/(start|help)(@\w+)?(\s|$)")
 SYNC_MESSAGES = 20  # the last bot messages whose buttons are fixed after a turn
 NUMBERS_PER_ROW = 5  # «1»…«9» of a list go in rows; any other button takes a row
