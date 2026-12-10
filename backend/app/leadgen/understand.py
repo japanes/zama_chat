@@ -48,6 +48,8 @@ PAGES_SHOWN = 3  # links of a «де подивитись»
 LIKELY_SHOWN = 3  # settings named in «Яке саме налаштування», shown for an unsure «покажи»
 CHOICES = 12  # options of a question shown as buttons; more — only in the text
 WORD_MATCH = 0.75  # a word of a setting's name typed a letter off («акаунт») still counts
+# the kinds a value written as a JSON object / array can be for (`parse_value`)
+FORMS: dict[type, tuple[str, ...]] = {dict: ("window",), list: ("multi", "lines", "dates")}
 
 DEFAULT_PROMPT = PromptText(LEADGEN_COMMAND_KEY, 0, to_text(LEADGEN_COMMAND))
 
@@ -498,7 +500,8 @@ async def _pick_fields(
     services: "Services", catalog: Catalog, command: Command, text: str, ctx: DecideContext
 ) -> list[str | list[str] | None]:
     """A key of the catalog per item; None — none fits; a list — unsure, the likely ones
-    (those the model did not rule out)."""
+    (those the model did not rule out). Unsure, but the value's form fits one of the likely
+    ones only (a window's days) — that one."""
     named = named_field(catalog, text) if len(command.items) == 1 else None
     if named:
         return [named]
@@ -525,7 +528,12 @@ async def _pick_fields(
         if decided.is_unsure(key):
             chance = decided.answers[key].probabilities
             likely = [k for k in sorted(chance, key=lambda k: -chance[k]) if k in catalog.fields]
-            likely = ([k for k in likely if chance[k] > 0] or likely)[:LIKELY_SHOWN]
+            likely = [k for k in likely if chance[k] > 0] or likely
+            fit = _fitting(catalog, likely, item.value)
+            if len(fit) == 1:  # the value fits one of them only: that one, not a question
+                out.append(fit[0])
+                continue
+            likely = (fit or likely)[:LIKELY_SHOWN]
             if not likely and item.setting in catalog.fields:
                 likely = [item.setting]
             out.append(likely or None)
@@ -533,6 +541,17 @@ async def _pick_fields(
         value = decided.value(key)
         out.append(value if value in catalog.fields else None)
     return out
+
+
+def _fitting(catalog: Catalog, keys: list[str], value: str) -> list[str]:
+    """The settings among `keys` the value's form fits: a window is a JSON object, lists
+    are JSON arrays («на вихідних теж» is {"days": [...]}: «вікно роботи», not «канал
+    увімкнено»). A value of another form or none rules nothing out."""
+    said = parse_value(value) if value else None
+    kinds = next((k for form, k in FORMS.items() if isinstance(said, form)), None)
+    if kinds is None:
+        return list(keys)
+    return [k for k in keys if catalog.fields[k].get("kind") in kinds]
 
 
 def _item_state(item: Item, catalog: Catalog) -> dict[str, str]:

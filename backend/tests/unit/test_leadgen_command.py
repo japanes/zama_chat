@@ -12,6 +12,7 @@ from app.leadgen.understand import (
     Plan,
     Report,
     _account_said,
+    _fitting,
     _part_said,
     _record_question,
     _resolve_record,
@@ -229,3 +230,32 @@ def test_the_asked_part_and_record_or_none_is_the_answer():
     assert not names_other(WINDOW, asked, Item(who="Ані", part=""), "Ані з 10 до 18")
     stored = Item(who="розклад «Стандартний»", part="send")  # the record's button
     assert not names_other(WINDOW, stored, Item(who="Стандартний"), "стандартний з 10")
+
+
+# --- an unsure setting: the value's form rules some out ------------------------------
+
+KINDS = Catalog(
+    {
+        "fields": [
+            {"key": "window", "label": "вікно роботи", "kind": "window"},
+            {"key": "schedule", "label": "розклад акаунта", "kind": "choice"},
+            {"key": "enabled", "label": "канал увімкнено", "kind": "bool"},
+            {"key": "days", "label": "вихідні дні", "kind": "dates"},
+        ]
+    }
+)
+LIKELY = ["schedule", "window", "enabled", "days"]
+
+
+def test_a_window_value_fits_only_the_window():
+    assert _fitting(KINDS, LIKELY, '{"days": [0, 1, 2, 3, 4, 5, 6]}') == ["window"]
+
+
+def test_a_list_value_fits_only_the_lists():
+    assert _fitting(KINDS, LIKELY, '["2026-12-31"]') == ["days"]
+
+
+def test_a_plain_value_or_none_rules_nothing_out():
+    assert _fitting(KINDS, LIKELY, "так") == LIKELY
+    assert _fitting(KINDS, LIKELY, "") == LIKELY
+    assert _fitting(KINDS, LIKELY, "{не json") == LIKELY

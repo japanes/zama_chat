@@ -768,6 +768,38 @@ async def test_change_of_an_unsure_setting_offers_the_likely_ones(
     ]
 
 
+class TornWindowDecider(FakeDecider):
+    """Unsure which setting: the work window or «Увімкнено» (gpt-6-luna on «на вихідних теж»)."""
+
+    async def decide(self, state, questions, ctx):
+        result = await super().decide(state, questions, ctx)
+        for answer in result.answers.values():
+            if answer.key.startswith("leadgen:field"):
+                answer.probabilities = {"runner.window": 0.5, "runner.enabled": 0.4, "none": 0.1}
+        return result
+
+
+async def test_unsure_setting_the_value_fits_one_of_is_not_asked_about(
+    client, fake_llm, leadgen, services, monkeypatch
+):
+    window = {**_describe("runner.day_limit"), "key": "runner.window", "label": "Вікно роботи"}
+    window["kind"] = "window"
+    catalog = leadgen.catalog
+    monkeypatch.setattr(
+        leadgen,
+        "catalog",
+        lambda body: {**catalog(body), "fields": [*catalog(body)["fields"], window]},
+    )
+    services.extra["decider"] = TornWindowDecider(
+        {"leadgen:field:*": "runner.window"}, unsure={"leadgen:field:*": BelowAction.ASK_CLIENT}
+    )
+    said = command(
+        "change", {"setting": "runner.window", "value": '{"days": [0, 1, 2, 3, 4, 5, 6]}'}
+    )
+    bot = await say(client, fake_llm, "на вихідних теж як у будні", said)
+    assert bot["text"] == "Для кого змінити «Вікно роботи»? Виконавець: «Аня», «Боря». Або «всім»."
+
+
 async def test_a_settings_name_with_a_slip_is_that_setting(client, fake_llm, leadgen, services):
     decider = FakeDecider(
         {"leadgen:field:*": "runner.enabled"}, unsure={"leadgen:*": BelowAction.ASK_CLIENT}
