@@ -275,7 +275,9 @@ LEADGEN_COMMAND: dict[str, Any] = {
         "'part' is the part of the setting ('parts' of the setting: a channel, a kind of "
         "window) as the person said it; '*' for all parts; an empty string when not said or "
         "the setting has no parts",
-        "'value' is the new value for 'change', empty otherwise. Write it in the format of the "
+        "'value' is the new value for 'change' as the person said it; an empty string when "
+        "they said none ('постав вікно роботи для Ані': the bot asks) and for the other kinds. "
+        "Write it in the format of the "
         "setting's 'kind': a number for int, true / false for bool, the option 'value' for "
         "choice, a JSON array of option values for multi, a JSON array of strings for lines, a "
         'JSON array of YYYY-MM-DD for dates, a JSON object {"days": [0-6, Monday is 0], '

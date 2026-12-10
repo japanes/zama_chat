@@ -45,6 +45,14 @@ def test_catalog_pages_without_url_are_dropped():
     assert catalog.page_links([1, 2]) == [{"label": "В", "url": "https://x/"}]
 
 
+def test_an_empty_window_is_no_value():
+    """«постав вікно роботи для Ані»: the LLM writes {} — nothing said, the bot asks."""
+    assert Item.of({"setting": "schedule.window", "value": "{ }"}).value == ""
+    assert Item.of({"setting": "schedule.window", "value": {}}).value == ""
+    assert Item.of({"value": '{"from": "10:00"}'}).value == '{"from": "10:00"}'
+    assert Item.of({"value": "[]"}).value == "[]"  # an empty list clears it
+
+
 # --- an account named for a setting of its schedule -------------------------------------
 
 SCHEDULES = Catalog(

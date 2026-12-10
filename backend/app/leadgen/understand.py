@@ -104,11 +104,12 @@ class Item:
                 value = json.dumps(value, ensure_ascii=False)
             return value.strip()
 
+        value = text("value")
         return cls(
             text("setting"),
             text("who"),
             text("part"),
-            text("value"),
+            "" if parse_value(value) == {} else value,  # a window with nothing said: no value
             text("from"),
             text("until"),
             text("after") if text("after") in AFTER else "",
