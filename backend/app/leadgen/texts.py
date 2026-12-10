@@ -21,23 +21,66 @@ def which_setting(labels: list[str]) -> str:
     return f"Яке саме налаштування: {_names(labels)}?"
 
 
-def for_whom(label: str, target: str, names: list[str]) -> str:
+def record(kind: str, name: str) -> str:
+    """«розклад «Стандартний»»: a record never goes bare, «Стандартний» alone says nothing."""
+    return f"{kind} «{name}»" if kind else name
+
+
+def _records(names: list[str], users: dict[str, list[str]] | None = None) -> str:
+    """«Стандартний» (Аня, Петро): who works by each record, when lead_gen tells."""
+    users = users or {}
+    shown = [
+        f"«{n}» ({', '.join(users[n])})" if users.get(n) else f"«{n}»" for n in names[:NAMES_SHOWN]
+    ]
+    more = len(names) - len(shown)
+    return ", ".join(shown) + (f" і ще {more}" if more > 0 else "")
+
+
+def for_whom(
+    label: str, target: str, names: list[str], users: dict[str, list[str]] | None = None
+) -> str:
     if not names:
         return f"Для «{label}» потрібен запис «{target}», а їх ще немає."
-    return f"Для кого змінити «{label}»? {target.capitalize()}: {_names(names)}. Або «{TO_ALL}»."
+    listed = _records(names, users)
+    return f"Для кого змінити «{label}»? {target.capitalize()}: {listed}. Або «{TO_ALL}»."
 
 
-def which_record(said: str, names: list[str]) -> str:
+def which_record(
+    said: str, target: str, label: str, names: list[str], users: dict[str, list[str]] | None = None
+) -> str:
+    """Like which_part: the kind of record and the setting, never a bare «Стандартний»?"""
+    what = target[:1].upper() + target[1:] if target else "Запис"
+    missed = f"Не знайшов «{said}». " if said else ""
     if not names:
-        return f"Кого ви маєте на увазі під «{said}»?"
-    if len(names) == 1:
-        return f"Ви про «{names[0]}»?"
-    return f"Кого саме: {_names(names)}?"
+        return f"{missed}{what} для «{label}» — напишіть, будь ласка."
+    return f"{missed}{what} для «{label}»: {_records(names, users)}?"
 
 
-def no_record(target: str, said: str, names: list[str]) -> str:
-    text = f"Не знайшов {target} «{said}»."
-    return f"{text} Є: {_names(names)}." if names else text
+def no_record(
+    target: str, label: str, said: str, names: list[str], users: dict[str, list[str]] | None = None
+) -> str:
+    what = target[:1].upper() + target[1:] if target else "Запис"
+    if not names:
+        return f"Не знайшов «{said}». {what} для «{label}» ще немає."
+    return f"Не знайшов «{said}». {what} для «{label}»: {_records(names, users)}."
+
+
+def shared_record(
+    label: str, target: str, name: str, user_kind: str, user: str, others: list[str]
+) -> str:
+    """The account works by a record other accounts share: a change there is for all of them."""
+    ours = record(target, name)
+    return (
+        f"«{label[:1].upper() + label[1:]}» задає {ours}, а не {record(user_kind, user)} окремо. "
+        f"{ours[:1].upper() + ours[1:]} — також у: {', '.join(others)}. "
+        f"Змінити {ours} для всіх?"
+    )
+
+
+def record_of(user_kind: str, user: str, target: str, name: str) -> str:
+    """«Акаунт «Аня» — розклад «Стандартний».» before what was shown or changed."""
+    who = record(user_kind, user)
+    return f"{who[:1].upper() + who[1:]} — {record(target, name)}."
 
 
 def which_part(field: dict[str, Any], labels: list[str], said: str = "") -> str:
@@ -67,7 +110,7 @@ def head(r: dict[str, Any]) -> str:
     """«label · record · part» of a result, a value, a change."""
     where = [r["label"]]
     if r.get("object"):
-        where.append(r["object"]["name"])
+        where.append(record(r["object"].get("kind") or "", r["object"]["name"]))
     if r.get("part_label"):
         where.append(r["part_label"])
     return " · ".join(where)
@@ -175,8 +218,10 @@ def errors(items: list[dict[str, Any]], title: str = "Не змінено") -> s
     return f"{title}:\n" + "\n".join(lines) if lines else f"{title}."
 
 
-def value_line(v: dict[str, Any]) -> str:
-    where = [v["object"]["name"]] if v.get("object") else []
+def value_line(v: dict[str, Any], kind: bool = True) -> str:
+    """`kind`: the record with its kind; without — the header has it once for all lines."""
+    obj = v.get("object")
+    where = [record((obj.get("kind") or "") if kind else "", obj["name"])] if obj else []
     if v.get("part_label"):
         where.append(v["part_label"])
     who = " · ".join(where)
@@ -195,9 +240,16 @@ def read(data: dict[str, Any]) -> str:
         return f"«{label}»: {value_line(values[0])[2:]}"
     shown = {(v["shown"], v.get("effective")) for v in values}
     if len(values) > 1 and len(shown) == 1:
-        names = {v["object"]["name"] for v in values if v.get("object")}
+        names = {
+            record(v["object"].get("kind") or "", v["object"]["name"])
+            for v in values
+            if v.get("object")
+        }
         whom = f" · {names.pop()}" if len(names) == 1 else " у всіх"  # one record: its parts
         return f"«{label}»{whom}: {value_line({**values[0], 'object': None, 'part_label': ''})[2:]}"
+    kinds = {(v.get("object") or {}).get("kind") or "" for v in values}
+    if len(kinds) == 1 and (kind := kinds.pop()):  # one kind: said once, «(акаунт)»
+        return f"«{label}» ({kind}):\n" + "\n".join(value_line(v, kind=False) for v in values)
     return f"«{label}»:\n" + "\n".join(value_line(v) for v in values)
 
 

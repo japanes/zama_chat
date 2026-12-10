@@ -1,6 +1,17 @@
 """The LLM's answer → Command (app/leadgen/understand.py): pages and the report period."""
 
-from app.leadgen.understand import SCHEMA, Catalog, Command, Report
+from app.db.models import DecisionProvider, DecisionType
+from app.decisions.engine import Answer, DecisionSet
+from app.leadgen.understand import (
+    SCHEMA,
+    Catalog,
+    Command,
+    Item,
+    Plan,
+    Report,
+    _record_question,
+    _resolve_record,
+)
 
 
 def test_pages_keep_only_numbers():
@@ -25,3 +36,91 @@ def test_catalog_pages_without_url_are_dropped():
     )
     assert catalog.pages_view() == [{"n": 1, "section": "", "title": "В"}]
     assert catalog.page_links([1, 2]) == [{"label": "В", "url": "https://x/"}]
+
+
+# --- an account named for a setting of its schedule -------------------------------------
+
+SCHEDULES = Catalog(
+    {
+        "fields": [
+            {
+                "key": "schedule.window",
+                "label": "вікно роботи",
+                "kind": "window",
+                "target": "schedule",
+            }
+        ],
+        "targets": [
+            {
+                "code": "schedule",
+                "label": "розклад",
+                "used_by_label": "акаунт",
+                "objects": [
+                    {
+                        "id": 1,
+                        "name": "Стандартний",
+                        "kind": "розклад",
+                        "used_by": ["Аня", "Петро"],
+                    },
+                    {"id": 2, "name": "Нічний", "kind": "розклад", "used_by": ["Олег"]},
+                ],
+            }
+        ],
+    }
+)
+
+
+def _record(who: str, kind: str = "change", decided: DecisionSet | None = None):
+    p = Plan(SCHEDULES.fields["schedule.window"], [], None, None)
+    ask = _resolve_record(0, Item(who=who), p, SCHEDULES, kind, decided or DecisionSet())
+    return p, ask
+
+
+def test_shared_schedule_of_the_account_asks_before_changing_it_for_all():
+    _, ask = _record("Аня")
+    assert ask is not None and ask.text == (
+        "«Вікно роботи» задає розклад «Стандартний», а не акаунт «Аня» окремо. "
+        "Розклад «Стандартний» — також у: Петро. Змінити розклад «Стандартний» для всіх?"
+    )
+    assert ask.choices == ["розклад «Стандартний»"]
+
+
+def test_own_schedule_of_the_account_is_changed_and_named():
+    p, ask = _record("олег")
+    assert ask is None and p.objects == [2]
+    assert p.note == "Акаунт «Олег» — розклад «Нічний»."
+
+
+def test_shared_schedule_is_shown_without_asking():
+    p, ask = _record("Петро", kind="read")
+    assert ask is None and p.objects == [1]
+    assert p.note == "Акаунт «Петро» — розклад «Стандартний»."
+
+
+def test_button_with_the_kind_names_the_record():
+    p, ask = _record("розклад «Стандартний»")
+    assert ask is None and p.objects == [1] and p.note == ""
+
+
+def test_account_in_another_case_comes_from_the_decision():
+    item = Item(who="Ані")
+    plan_ = Plan(SCHEDULES.fields["schedule.window"], [], None, None)
+    [question] = _record_question(0, item, plan_, SCHEDULES)
+    assert question.criteria["1"] == "Стандартний (акаунт: Аня, Петро)"
+    assert question.criteria["1@0"] == "акаунт Аня"
+    answer = Answer("leadgen:object:0", DecisionType.CHOICE, "1@0", 0.9, DecisionProvider.FAKE, "")
+    _, ask = _record("Ані", decided=DecisionSet({"leadgen:object:0": answer}))
+    assert ask is not None and ask.text.startswith("«Вікно роботи» задає розклад «Стандартний»")
+
+
+def test_unsure_record_is_asked_with_its_kind_and_setting():
+    answer = Answer(
+        "leadgen:object:0", DecisionType.CHOICE, "1", 0.4, DecisionProvider.FAKE, "", unsure=True
+    )
+    answer.probabilities = {"1": 0.4, "2": 0.0, "none": 0.6}
+    _, ask = _record("стандарт", decided=DecisionSet({"leadgen:object:0": answer}))
+    assert ask is not None
+    assert ask.text == (
+        "Не знайшов «стандарт». Розклад для «вікно роботи»: «Стандартний» (Аня, Петро)?"
+    )
+    assert ask.choices == ["розклад «Стандартний»"]

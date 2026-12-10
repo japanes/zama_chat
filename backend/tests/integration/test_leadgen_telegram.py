@@ -234,7 +234,7 @@ async def test_a_text_turn_answers_with_the_undo_button(client, services, fake_l
 
     assert stubs.leadgen.values[("runner.day_limit", 1)] == 30
     (body,) = stubs.telegram.bodies("sendMessage")
-    assert "Ліміт на день · Аня: 5 → 30" in body["text"]
+    assert "Ліміт на день · виконавець «Аня»: 5 → 30" in body["text"]
     reply_id = bot_message_of(body)
     assert keyboard(body) == [
         [{"text": flow.LABELS["undo"], "callback_data": f"lg:{reply_id}:undo"}],
@@ -313,7 +313,7 @@ async def test_yes_confirms_and_the_question_loses_its_buttons(client, services,
     assert stubs.telegram.bodies("answerCallbackQuery") == [{"callback_query_id": "cb-1"}]
     assert stubs.leadgen.values[("runner.enabled", 1)] is False
     done = stubs.telegram.bodies("sendMessage")[-1]
-    assert "Увімкнено · Аня: так → ні" in done["text"]
+    assert "Увімкнено · виконавець «Аня»: так → ні" in done["text"]
     (edit,) = stubs.telegram.bodies("editMessageReplyMarkup")
     # the yes / no go, the link stays
     assert edit == {

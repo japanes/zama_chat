@@ -181,6 +181,7 @@ class Plan:
     start: str = ""
     until: str = ""
     after: str = ""
+    note: str = ""  # said before the answer: the account named is on this schedule
 
 
 @dataclass
@@ -477,29 +478,79 @@ def _item_state(item: Item, catalog: Catalog) -> dict[str, str]:
 # --- the record --------------------------------------------------------------------
 
 
+def _record_word(who: str) -> str:
+    """«розклад «Стандартний»» (a button names the record with its kind) → «стандартний»."""
+    word = " ".join(who.casefold().split())
+    quoted = re.fullmatch(r"(?:[^«»]*\s)?«([^«»]+)»", word)
+    return quoted.group(1).strip() if quoted else word
+
+
 def _match_record(objects: list[dict[str, Any]], who: str) -> dict[str, Any] | None:
-    word = who.casefold()
+    word = _record_word(who)
     for o in objects:
         if str(o["id"]) == who or o["name"].casefold() == word:
             return o
     return None
 
 
+def _match_user(objects: list[dict[str, Any]], who: str) -> tuple[dict[str, Any], str] | None:
+    """The record a named account works by («вікно роботи для Ані» — Аня's schedule)."""
+    word = _record_word(who)
+    for o in objects:
+        for name in o.get("used_by") or []:
+            if name.casefold() == word:
+                return o, name
+    return None
+
+
+def _users(objects: list[dict[str, Any]]) -> dict[str, list[str]]:
+    return {o["name"]: list(o.get("used_by") or []) for o in objects}
+
+
+def _choices(objects: list[dict[str, Any]], user_kind: str) -> dict[str, str]:
+    """The options of the record question: each record and, when they fit, the accounts
+    working by each (key «id@n»), so an account named gives its own record."""
+    criteria = {}
+    for o in objects:
+        users = list(o.get("used_by") or [])
+        criteria[str(o["id"])] = o["name"] + (
+            f" ({user_kind}: {', '.join(users)})" if users else ""
+        )
+    users = [(o, n, name) for o in objects for n, name in enumerate(o.get("used_by") or [])]
+    if users and len(objects) + len(users) < MAX_CHOICE_OPTIONS:
+        for o, n, name in users:
+            criteria[f"{o['id']}@{n}"] = f"{user_kind} {name}".strip()
+    return criteria
+
+
+def _chosen(objects: list[dict[str, Any]], key: str) -> tuple[dict[str, Any] | None, str]:
+    """An option of `_choices` → the record and the account named, if one was."""
+    ref, _, n = key.partition("@")
+    found = next((o for o in objects if str(o["id"]) == ref), None)
+    users = list((found or {}).get("used_by") or [])
+    user = users[int(n)] if found and n.isdigit() and int(n) < len(users) else ""
+    return found, user
+
+
 def _record_question(i: int, item: Item, p: Plan, catalog: Catalog) -> list[Question]:
     objects = catalog.objects(p.field)
     if not objects or item.who in ("", ALL) or _match_record(objects, item.who):
         return []
-    if len(objects) >= MAX_CHOICE_OPTIONS:  # lead_gen looks the words up itself
-        return []
-    criteria = {str(o["id"]): o["name"] for o in objects}
+    if _match_user(objects, item.who) or len(objects) >= MAX_CHOICE_OPTIONS:
+        return []  # an account of the record; or lead_gen looks the words up itself
+    target = catalog.target(p.field) or {}
+    criteria = _choices(objects, target.get("used_by_label") or "")
     criteria[NONE] = "None of these"
-    label = catalog.target(p.field)["label"]  # type: ignore[index]
+    label = target.get("label") or "record"
+    users = (
+        f", or a {target['used_by_label']} that works by it" if target.get("used_by_label") else ""
+    )
     return [
         Question(
             f"leadgen:object:{i}",
             DecisionType.CHOICE,
             f"Which {label} does the person mean by '{item.who}' in item {i + 1} of 'items'? "
-            "The words may name it in another grammatical case or a short form",
+            f"The words may name it in another grammatical case or a short form{users}",
             criteria,
             neutral=NONE,
         )
@@ -516,34 +567,60 @@ def _resolve_record(
     if item.who == ALL:
         p.objects = [ALL]
         return None
+    label, users = p.field["label"], _users(objects)
     if not item.who:
         names = [o["name"] for o in objects]
         if len(objects) == 1:
             p.objects = [objects[0]["id"]]
         elif kind == "change":
             choices = [*names, texts.TO_ALL] if names else []
-            return _ask(texts.for_whom(p.field["label"], target["label"], names), choices)
+            return _ask(texts.for_whom(label, target["label"], names, users), choices)
         return None
-    found = _match_record(objects, item.who)
+    found, user = _match_record(objects, item.who), ""
+    if found is None and (hit := _match_user(objects, item.who)):
+        found, user = hit
     if found is None and len(objects) >= MAX_CHOICE_OPTIONS:
         p.objects = [item.who]
         return None
     if found is None:
         key = f"leadgen:object:{i}"
         if decided.is_unsure(key):
-            answer = decided.answers[key]
-            chance = answer.probabilities
-            names = {str(o["id"]): o["name"] for o in objects}
-            ids = [k for k in sorted(chance, key=lambda k: -chance[k]) if k in names]
-            fit = [k for k in ids if chance[k] > 0] or ids  # without those the model ruled out
-            likely = [names[k] for k in fit][:3]
-            return _ask(texts.which_record(item.who, likely), likely)
-        value = decided.value(key)
-        found = next((o for o in objects if str(o["id"]) == value), None)
+            chance = decided.answers[key].probabilities
+            keys = [k for k in sorted(chance, key=lambda k: -chance[k]) if k != NONE]
+            fit = [k for k in keys if chance[k] > 0] or keys  # without those the model ruled out
+            likely: list[str] = []
+            for k in fit:
+                o, _ = _chosen(objects, k)
+                if o is not None and o["name"] not in likely:
+                    likely.append(o["name"])
+            likely = likely[:3]
+            choices = [texts.record(target["label"], n) for n in likely]
+            return _ask(
+                texts.which_record(item.who, target["label"], label, likely, users), choices
+            )
+        found, user = _chosen(objects, decided.value(key) or "")
     if found is None:
         names = [o["name"] for o in objects]
-        return _ask(texts.no_record(target["label"], item.who, names), names)
+        return _ask(texts.no_record(target["label"], label, item.who, names, users), names)
     p.objects = [found["id"]]
+    if user:
+        return _by_user(p, target, found, user, kind)
+    return None
+
+
+def _by_user(
+    p: Plan, target: dict[str, Any], found: dict[str, Any], user: str, kind: str
+) -> Ask | None:
+    """An account was named for a setting of its record (its schedule): say whose record
+    it is; a change of a record other accounts share waits for «so, for all of them»."""
+    user_kind = target.get("used_by_label") or ""
+    others = [n for n in found.get("used_by") or [] if n != user]
+    if others and kind != "read":
+        text = texts.shared_record(
+            p.field["label"], target["label"], found["name"], user_kind, user, others
+        )
+        return _ask(text, [texts.record(target["label"], found["name"])])
+    p.note = texts.record_of(user_kind, user, target["label"], found["name"])
     return None
 
 

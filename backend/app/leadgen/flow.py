@@ -356,10 +356,20 @@ async def _respond(turn: Turn, text: str) -> Reply:
     if understood.ask:
         return Reply(understood.ask, buttons=_say_buttons(understood.choices))
     if command.kind == "read":
-        return await _read(turn, understood.plans)
-    if command.kind == "undo":
-        return await _rollback(turn, catalog, understood.plans)
-    return await _change(turn, catalog, understood.plans)
+        reply = await _read(turn, understood.plans)
+    elif command.kind == "undo":
+        reply = await _rollback(turn, catalog, understood.plans)
+    else:
+        reply = await _change(turn, catalog, understood.plans)
+    return _with_notes(reply, understood.plans)
+
+
+def _with_notes(reply: Reply, plans: list[Plan]) -> Reply:
+    """«Акаунт «Аня» — розклад «Стандартний».» first: the person named the account."""
+    notes = list(dict.fromkeys(p.note for p in plans if p.note))
+    if notes:
+        reply.text = "\n".join(notes) + "\n\n" + reply.text
+    return reply
 
 
 def _say_buttons(choices: list[str]) -> list[dict[str, str]]:
@@ -641,8 +651,9 @@ def _is_day(text: str) -> bool:
 
 
 def _head(catalog: Catalog, p: Plan, ch: dict[str, Any]) -> str:
-    """«Ліміт на день · Аня · LinkedIn» of a change, by the catalog's names."""
-    names = {str(o["id"]): o["name"] for o in catalog.objects(p.field)}
+    """«Ліміт на день · акаунт «Аня» · LinkedIn» of a change, by the catalog's names."""
+    kind = (catalog.target(p.field) or {}).get("label") or ""
+    names = {str(o["id"]): texts.record(kind, o["name"]) for o in catalog.objects(p.field)}
     parts = {str(x["code"]): str(x["label"]) for x in p.field.get("parts") or []}
     where = [p.field["label"]]
     if ch.get("object") is not None:
