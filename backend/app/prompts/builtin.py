@@ -279,8 +279,9 @@ LEADGEN_COMMAND: dict[str, Any] = {
         "setting's 'kind': a number for int, true / false for bool, the option 'value' for "
         "choice, a JSON array of option values for multi, a JSON array of strings for lines, a "
         'JSON array of YYYY-MM-DD for dates, a JSON object {"days": [0-6, Monday is 0], '
-        '"from": "HH:MM", "to": "HH:MM"} for window. Lists and windows are '
-        "the whole new value: to add one item write the current items and the new one",
+        '"from": "HH:MM", "to": "HH:MM"} for window with only the keys said (\'з 10 до 18\' '
+        'is {"from": "10:00", "to": "18:00"}: the days stay as they are). Lists are the '
+        "whole new value: to add one item write the current items and the new one",
         "'from' and 'until' are the days the change is for, YYYY-MM-DD, counted from 'today' "
         "('завтра', 'с понедельника'); empty strings when no days were said. 'until' is the "
         "last day only when the person limited the change ('только завтра', 'до пятницы'); "
