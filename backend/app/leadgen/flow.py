@@ -16,6 +16,10 @@ bot's reply, both kept in the dialog.
   a day said, the only change there was) goes back at once; otherwise the bot lists the
   changes and asks which to undo (kind «pick»). When later days still have changes for a
   returned setting, it asks whether to drop them too (kind «drop»).
+- a question back («Для кого…?», «Яка сесія…?», «Яке нове значення?») keeps the command it
+  is about (kind «ask»): the answer — its button, «так» to the only option, a typed
+  value — goes into that command, not read again from the dialog, where an earlier
+  request could mix in;
 - «де подивитись…» gets links to the admin pages that show it (lead_gen's catalog lists
   them); a setting the chat can not change gets the link to its page too;
 - the numbers of the work («скільки відправили за тиждень?») come from lead_gen's
@@ -41,7 +45,18 @@ from app.decisions.engine import DecisionsUnavailable
 from app.errors import AppError, NotFound
 from app.leadgen import texts, voice
 from app.leadgen.client import LeadgenClient, LeadgenError
-from app.leadgen.understand import ALL, Catalog, Command, Plan, plan, understand
+from app.leadgen.understand import (
+    ALL,
+    SLOTS,
+    Catalog,
+    Command,
+    Plan,
+    Understood,
+    answer,
+    named_field,
+    plan,
+    understand,
+)
 from app.logging import get_logger
 
 if TYPE_CHECKING:
@@ -323,6 +338,11 @@ async def _respond(turn: Turn, text: str) -> Reply:
         return await _after_answer(turn, pending, back=word in BACK_WORDS)
     if pending and pending.get("kind") == "pick" and NUMBERS.match(word):
         return await _pick(turn, pending, [int(n) for n in re.findall(r"\d+", word)])
+    asked = pending if pending and pending.get("kind") == "ask" else None
+    if asked and (said := _chosen_answer(asked, word)) is not None:
+        return await _answered(turn, asked, said)
+    if asked and word in YES_WORDS:  # «так» to a question with options: the question again
+        return _ask_again(turn, asked)
     if pending and word in YES_WORDS:
         return await _confirmed(turn, pending)
     if pending and word in NO_WORDS:
@@ -330,11 +350,15 @@ async def _respond(turn: Turn, text: str) -> Reply:
     catalog = Catalog(await turn.client.catalog(turn.actor, actor_key(turn.actor)))
     dialog = [{"role": "person" if m.role == USER else "bot", "text": m.text} for m in turn.recent]
     command = await understand(turn.services, catalog, dialog, text)
+    if asked and (value := _typed_value(asked, command, catalog)):
+        return await _answered(turn, asked, value, catalog)
     if command.kind in ("yes", "no"):
         if pending is None:
             return Reply(texts.NOTHING_TO_CONFIRM)
         if command.kind == "no":
             return _declined(pending)
+        if asked:
+            return _ask_again(turn, asked)
         return await _confirmed(turn, pending)
     admin = [{"label": texts.OPEN_ADMIN, "url": catalog.admin_url}] if catalog.admin_url else []
     pages = catalog.page_links(command.pages)
@@ -351,13 +375,34 @@ async def _respond(turn: Turn, text: str) -> Reply:
     if command.kind == "other" or not command.items:
         return Reply(command.reply or texts.NOT_UNDERSTOOD)
     understood = await plan(turn.services, catalog, command, text)
+    return await _act(turn, catalog, understood, pages or admin)
+
+
+async def _act(
+    turn: Turn, catalog: Catalog, understood: Understood, links: list[dict[str, str]]
+) -> Reply:
+    """What `plan` made of the command: a question for the person (kept with the command
+    as `pending` kind «ask», so the answer goes on with it), or the read / the change."""
+    command = understood.command
     if understood.unavailable:
-        return Reply(texts.unavailable(understood.unavailable), links=pages or admin)
+        return Reply(texts.unavailable(understood.unavailable), links=links)
     if understood.ask:
         text = understood.ask
         if understood.value_of is not None:
             text = await _which_value(turn, catalog, understood.value_of)
-        return Reply(text, buttons=_say_buttons(understood.choices))
+        pending = None
+        if understood.slot in SLOTS and understood.keys is not None:
+            pending = {
+                "kind": "ask",
+                "message_id": str(turn.bot_id),
+                "text": text,
+                "choices": understood.choices,
+                "command": command.to_data(),
+                "keys": understood.keys,
+                "item": understood.item,
+                "slot": understood.slot,
+            }
+        return Reply(text, buttons=_say_buttons(understood.choices), pending=pending)
     if command.kind == "read":
         reply = await _read(turn, understood.plans)
     elif command.kind == "undo":
@@ -365,6 +410,57 @@ async def _respond(turn: Turn, text: str) -> Reply:
     else:
         reply = await _change(turn, catalog, understood.plans)
     return _with_notes(reply, understood.plans)
+
+
+def _ask_again(turn: Turn, asked: dict[str, Any]) -> Reply:
+    return Reply(
+        asked["text"],
+        buttons=_say_buttons(asked["choices"]),
+        pending={**asked, "message_id": str(turn.bot_id)},
+    )
+
+
+def _chosen_answer(asked: dict[str, Any], word: str) -> str | None:
+    """The option of the bot's question the person gave (its button or its words), or the
+    only option for «так» («Змінити розклад «Стандартний» для всіх?» — «так»)."""
+    choices = [str(c) for c in asked.get("choices") or []]
+    said = next((c for c in choices if " ".join(c.casefold().split()) == word), None)
+    if said is None and word in YES_WORDS and len(choices) == 1:
+        said = choices[0]
+    return said
+
+
+def _typed_value(asked: dict[str, Any], command: Command, catalog: Catalog) -> str:
+    """The new value typed to «Яке нове значення?», as the LLM wrote it: the one item of a
+    change with a value, its setting not another one by key or by name (the LLM writes it
+    in words). Another command is not an answer: ""."""
+    if asked.get("slot") != "value" or command.kind != "change" or len(command.items) != 1:
+        return ""
+    item = command.items[0]
+    keys, n = asked.get("keys") or [], asked.get("item", -1)
+    key = keys[n] if 0 <= n < len(keys) else ""
+    other = item.setting if item.setting in catalog.fields else named_field(catalog, item.setting)
+    if (other and other != key) or not item.value:
+        return ""
+    return item.value
+
+
+async def _answered(
+    turn: Turn, asked: dict[str, Any], said: str, catalog: Catalog | None = None
+) -> Reply:
+    """The answer put into the command the bot asked about; it goes on from there."""
+    catalog = catalog or Catalog(await turn.client.catalog(turn.actor, actor_key(turn.actor)))
+    command, keys = answer(
+        catalog,
+        Command.of(asked.get("command")),
+        list(asked.get("keys") or []),
+        int(asked.get("item", 0)),
+        str(asked.get("slot")),
+        said,
+    )
+    understood = await plan(turn.services, catalog, command, said, keys)
+    admin = [{"label": texts.OPEN_ADMIN, "url": catalog.admin_url}] if catalog.admin_url else []
+    return await _act(turn, catalog, understood, admin)
 
 
 async def _which_value(turn: Turn, catalog: Catalog, p: Plan) -> str:

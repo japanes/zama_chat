@@ -8,9 +8,9 @@ question is asked with the threshold 0.7 and below it the bot asks (ask_client).
 
 What can not be done without the person (no record named for a change, two records fit,
 no value) comes back as a question for them (`Understood.ask`), its options as buttons
-(`Understood.choices`); the next message is understood again with the dialog, so the
-command and the answer are read together. A message that is a setting's name (a letter off
-is fine) is that setting without a decision: it is the answer to «Яке саме налаштування».
+(`Understood.choices`), with what it is about (`item`, `slot`, `keys`): `answer` puts the
+reply into that command, which `plan` takes on from there. A message that is a setting's
+name (a letter off is fine) is that setting without a decision.
 A «покажи» with an unsure setting shows the likely ones instead of asking.
 """
 
@@ -166,6 +166,10 @@ class Command:
             Report.of(raw.get("report")),
         )
 
+    def to_data(self) -> dict[str, Any]:
+        """The kind and the items, as `of` reads them: kept while the bot asks about them."""
+        return {"kind": self.kind, "items": [i.to_dict() for i in self.items]}
+
 
 @dataclass
 class Plan:
@@ -205,6 +209,11 @@ class Understood:
     choices: list[str] = field(default_factory=list)  # the question's options, as said
     unavailable: list[str] = field(default_factory=list)  # the person's words for a setting
     value_of: Plan | None = None  # `ask` is for this plan's new value: flow adds the current one
+    # what `ask` is about, for `answer`: the item (its index in command.items) and what of
+    # it («setting», «who», «part», «value»); the keys of the settings picked per item
+    item: int = -1
+    slot: str = ""
+    keys: list[str] | None = None
 
 
 class Catalog:
@@ -353,21 +362,60 @@ async def leadgen_policy(services: "Services") -> DecisionPolicy:
     return policy
 
 
-async def plan(services: "Services", catalog: Catalog, command: Command, text: str) -> Understood:
+SLOTS = ("setting", "who", "part", "value")
+
+
+def answer(
+    catalog: Catalog, command: Command, keys: list[str | None], item: int, slot: str, said: str
+) -> tuple[Command, list[str] | None]:
+    """The person's answer to the bot's question (a button, or the value typed) put into
+    the command the question was about: it goes on from there, not read again from the
+    dialog, where an earlier request could mix in. → the command and the settings' keys
+    (None: pick them again)."""
+    items = [Item.of(i.to_dict()) for i in command.items]
+    keys = list(keys)
+    one = items[item]
+    if slot == "setting":
+        key = next((k for k, f in catalog.fields.items() if f["label"] == said), None)
+        keys[item], one.setting = key, key or said
+    elif slot == "who":
+        one.who = ALL if said == texts.TO_ALL else said
+    elif slot == "part":
+        one.part = ALL if said == texts.EVERY_PART else said
+    else:
+        one.value = said
+    picked = [k for k in keys if k in catalog.fields]
+    return Command(command.kind, items), picked if len(picked) == len(keys) else None
+
+
+async def plan(
+    services: "Services",
+    catalog: Catalog,
+    command: Command,
+    text: str,
+    keys: list[str] | None = None,
+) -> Understood:
     """The command's items → lead_gen's fields, records and parts; the first thing that
     needs the person becomes `ask`. A «покажи» whose setting is unsure shows each likely
-    one (`guess`): one whose record or part does not fit is left out, not asked about."""
+    one (`guess`): one whose record or part does not fit is left out, not asked about.
+    `keys`: the settings already picked per item (the command goes on after an answer)."""
     out = Understood(command)
     if command.kind not in SETTING_KINDS or not command.items:
         return out
     policy = await leadgen_policy(services)
     ctx = DecideContext(tenant_id=None, policy=policy)
-    keys = await _pick_fields(services, catalog, command, text, ctx)
+    picked: list[str | list[str] | None]
+    if keys is not None:
+        picked = list(keys)
+    else:
+        picked = await _pick_fields(services, catalog, command, text, ctx)
+    out.keys = [k if isinstance(k, str) else "" for k in picked]
     found: list[tuple[Item, Plan, bool]] = []  # an item, its plan, whether it is a guess
-    for item, key in zip(command.items, keys, strict=True):
+    for n, (item, key) in enumerate(zip(command.items, picked, strict=True)):
         if isinstance(key, list) and command.kind != "read":  # unsure: ask
             labels = [catalog.fields[k]["label"] for k in key]
             out.ask, out.choices = texts.which_setting(labels), labels
+            out.item, out.slot = n, "setting"
             return out
         if key is None:
             out.unavailable.append(item.setting or text)
@@ -390,15 +438,19 @@ async def plan(services: "Services", catalog: Catalog, command: Command, text: s
     decided = await run_decisions(services, state, questions, ctx) if questions else DecisionSet()
     left_out: Ask | None = None  # the question of the first guess left out
     for i, (item, p, guess) in enumerate(found):
-        ask = _resolve_record(i, item, p, catalog, command.kind, decided)
-        ask = ask or _resolve_part(i, item, p, command.kind, decided)
-        ask = ask or _resolve_value(item, p, command.kind)
+        ask, slot = _resolve_record(i, item, p, catalog, command.kind, decided), "who"
+        if ask is None:
+            ask, slot = _resolve_part(i, item, p, command.kind, decided), "part"
+        if ask is None:
+            ask, slot = _resolve_value(item, p, command.kind), "value"
         if ask is None:
             out.plans.append(p)
         elif guess:
             left_out = left_out or ask
         else:
             out.ask, out.choices, out.value_of = ask.text, ask.choices, ask.value_of
+            out.item = next(n for n, it in enumerate(command.items) if it is item)
+            out.slot = slot
             return out
     if not out.plans and left_out:
         out.ask, out.choices = left_out.text, left_out.choices

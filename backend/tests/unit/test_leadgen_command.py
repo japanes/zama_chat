@@ -2,7 +2,9 @@
 
 from app.db.models import DecisionProvider, DecisionType
 from app.decisions.engine import Answer, DecisionSet
+from app.leadgen.flow import _chosen_answer
 from app.leadgen.understand import (
+    ALL,
     SCHEMA,
     Catalog,
     Command,
@@ -12,6 +14,7 @@ from app.leadgen.understand import (
     _account_said,
     _record_question,
     _resolve_record,
+    answer,
 )
 
 
@@ -144,3 +147,40 @@ def test_record_named_or_no_account_in_the_message_stays():
     assert _said("Стандартний", "Відправка") == "Стандартний"
     assert _said("Стандартний", "для Ані і Петра") == "Стандартний"  # two: the dialog's stays
     assert _said("Аня", "для Петра") == "Аня"  # not a record: the record question handles it
+
+
+# --- the answer to the bot's question goes into the command it asked about -----------------
+
+
+def _change(**item: str) -> Command:
+    return Command.of({"kind": "change", "items": [{"setting": "вікно", **item}]})
+
+
+def test_answer_puts_the_button_into_the_slot_asked_about():
+    asked = _change(who="Аня", value="10-18")
+    command, keys = answer(SCHEDULES, asked, ["schedule.window"], 0, "who", "розклад «Стандартний»")
+    assert command.items[0].who == "розклад «Стандартний»"
+    assert command.items[0].value == "10-18" and keys == ["schedule.window"]
+    assert asked.items[0].who == "Аня"  # the kept command stays as it was
+    command, _ = answer(SCHEDULES, asked, ["schedule.window"], 0, "who", "всім")
+    assert command.items[0].who == ALL
+    command, _ = answer(SCHEDULES, asked, ["schedule.window"], 0, "part", "усі")
+    assert command.items[0].part == ALL
+    command, _ = answer(SCHEDULES, asked, ["schedule.window"], 0, "value", "з 10 до 18")
+    assert command.items[0].value == "з 10 до 18" and command.items[0].who == "Аня"
+
+
+def test_answer_with_a_settings_name_picks_it():
+    command, keys = answer(SCHEDULES, _change(who="Аня"), [""], 0, "setting", "вікно роботи")
+    assert keys == ["schedule.window"] and command.items[0].setting == "schedule.window"
+    _, keys = answer(SCHEDULES, _change(who="Аня"), [""], 0, "setting", "щось інше")
+    assert keys is None  # not a setting's name: picked again
+
+
+def test_yes_is_the_only_option_and_no_answer_to_several():
+    one = {"choices": ["розклад «Стандартний»"]}
+    assert _chosen_answer(one, "так") == "розклад «Стандартний»"
+    assert _chosen_answer(one, "розклад «стандартний»") == "розклад «Стандартний»"
+    assert _chosen_answer({"choices": ["Аня", "Боря"]}, "так") is None
+    assert _chosen_answer({"choices": ["Аня", "Боря"]}, "боря") == "Боря"
+    assert _chosen_answer({"choices": []}, "30") is None

@@ -765,9 +765,7 @@ async def test_options_of_a_question_are_buttons_that_say_them(client, fake_llm,
         {"action": "say:2", "label": "Боря"},
         {"action": "say:3", "label": "всім"},
     ]
-    item = {"setting": "runner.day_limit", "who": "Аня", "value": "30"}
-    fake_llm.push(chat_reply(json.dumps(command("change", item), ensure_ascii=False)))
-    done = await press(client, asked, "say:1")
+    done = await press(client, asked, "say:1")  # into the command asked about: no LLM call
     assert leadgen.values[("runner.day_limit", 1)] == 30
     assert "Аня" in done["text"]
     said = [m for m in await history(client) if m["role"] == "user"][-1]
@@ -790,6 +788,57 @@ async def test_a_typed_answer_drops_the_options(client, fake_llm, leadgen):
         headers=HEADERS,
     )
     assert r.status_code == 404
+
+
+async def test_the_answer_goes_into_the_command_not_an_earlier_request(client, fake_llm, leadgen):
+    earlier = command("change", {"who": "Боря", "value": "50"})
+    await say(client, fake_llm, "ліміт Борі 50", earlier)
+    asked = await say(
+        client, fake_llm, "ліміт 30", command("change", {"setting": "x", "value": "30"})
+    )
+    await press(client, asked, "say:1")  # the dialog has «Боря» and «50»: not read again
+    assert leadgen.values[("runner.day_limit", 1)] == 30
+    assert leadgen.values[("runner.day_limit", 2)] == 50
+
+
+async def test_yes_to_a_question_with_options_asks_it_again(client, fake_llm, leadgen):
+    asked = await say(
+        client, fake_llm, "ліміт 30", command("change", {"setting": "x", "value": "30"})
+    )
+    again = await say(client, fake_llm, "так")  # no LLM call
+    assert again["text"] == asked["text"] and again["buttons"] == asked["buttons"]
+    assert "apply" not in leadgen.paths()
+    await press(client, again, "say:2")
+    assert leadgen.values[("runner.day_limit", 2)] == 30
+
+
+async def test_no_to_a_question_cancels(client, fake_llm, leadgen):
+    await say(client, fake_llm, "ліміт 30", command("change", {"setting": "x", "value": "30"}))
+    bot = await say(client, fake_llm, "ні")
+    assert bot["text"] == "Скасовано, нічого не змінено."
+    assert "apply" not in leadgen.paths()
+
+
+async def test_a_typed_value_goes_into_the_command_asked_about(client, fake_llm, leadgen):
+    await say(client, fake_llm, "зміни ліміт Ані", command("change", {"who": "Аня"}))
+    other = {"setting": "ліміт", "who": "Боря", "value": "30"}  # the LLM mixed in the dialog
+    done = await say(client, fake_llm, "30", command("change", other))
+    assert leadgen.values[("runner.day_limit", 1)] == 30
+    assert leadgen.values[("runner.day_limit", 2)] == 5
+    assert "Аня" in done["text"]
+
+
+async def test_another_setting_typed_to_the_value_question_is_a_new_command(
+    client, fake_llm, leadgen, services
+):
+    services.extra["decider"] = FakeDecider(
+        {"leadgen:field:0": lambda q, s: "runner.enabled" if "вимкни" in s else "runner.day_limit"}
+    )
+    await say(client, fake_llm, "зміни ліміт Ані", command("change", {"who": "Аня"}))
+    said = command("change", {"setting": "Увімкнено", "who": "Боря", "value": "false"})
+    bot = await say(client, fake_llm, "вимкни Борю", said)
+    assert "Точно змінити «Увімкнено» для Боря?" in bot["text"]
+    assert leadgen.values[("runner.day_limit", 1)] == 5
 
 
 async def test_a_long_list_of_options_is_still_buttons(
