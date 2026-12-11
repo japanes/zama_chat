@@ -77,6 +77,13 @@ def shared_record(
     )
 
 
+def own_record(user_kind: str, user: str, target: str, name: str) -> str:
+    """«Акаунт «Аня»: свій розклад (копія «Стандартний»), в інших без змін.» — a change of a
+    record other accounts share, for the account named."""
+    who = record(user_kind, user)
+    return f"{who[:1].upper() + who[1:]}: свій {target} (копія «{name}»), в інших без змін."
+
+
 def record_of(user_kind: str, user: str, target: str, name: str) -> str:
     """«Акаунт «Аня» — розклад «Стандартний».» before what was shown or changed."""
     who = record(user_kind, user)

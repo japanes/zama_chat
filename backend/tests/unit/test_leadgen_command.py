@@ -2,7 +2,7 @@
 
 from app.db.models import DecisionProvider, DecisionType
 from app.decisions.engine import Answer, DecisionSet
-from app.leadgen.flow import _chosen_answer
+from app.leadgen.flow import _changes_of, _chosen_answer, _head
 from app.leadgen.understand import (
     ALL,
     SCHEMA,
@@ -92,24 +92,51 @@ def _record(who: str, kind: str = "change", decided: DecisionSet | None = None):
     return p, ask
 
 
-def test_shared_schedule_of_the_account_asks_before_changing_it_for_all():
-    _, ask = _record("Аня")
-    assert ask is not None and ask.text == (
-        "«Вікно роботи» задає розклад «Стандартний», а не акаунт «Аня» окремо. "
-        "Розклад «Стандартний» — також у: Петро. Змінити розклад «Стандартний» для всіх?"
-    )
-    assert ask.choices == ["розклад «Стандартний»"]
+def test_shared_schedule_of_the_account_is_changed_for_it_alone():
+    """«14.12 вихідний для Ані»: no «for all of them?» — lead_gen gives Аня her own copy."""
+    p, ask = _record("Аня")
+    assert ask is None and p.objects == [1] and p.own == "Аня"
+    assert p.note == "Акаунт «Аня»: свій розклад (копія «Стандартний»), в інших без змін."
+
+
+def test_default_schedule_is_copied_even_when_one_account_has_it():
+    data = {
+        **SCHEDULES.targets["schedule"],
+        "objects": [{"id": 1, "name": "Стандартний", "kind": "розклад", "used_by": ["Аня"]}],
+    }
+    catalog = Catalog({"fields": [SCHEDULES.fields["schedule.window"]], "targets": [data]})
+    p = Plan(catalog.fields["schedule.window"], [], None, None)
+    assert _resolve_record(0, Item(who="Аня"), p, catalog, "change", DecisionSet()) is None
+    assert p.own == "Аня" and p.note.startswith("Акаунт «Аня»: свій розклад")
 
 
 def test_own_schedule_of_the_account_is_changed_and_named():
     p, ask = _record("олег")
-    assert ask is None and p.objects == [2]
+    assert ask is None and p.objects == [2] and p.own == "Олег"
     assert p.note == "Акаунт «Олег» — розклад «Нічний»."
+
+
+def test_shared_schedule_is_returned_for_all_only_when_said():
+    _, ask = _record("Аня", kind="undo")
+    assert ask is not None and ask.text.endswith("Змінити розклад «Стандартний» для всіх?")
+
+
+def test_record_named_is_changed_for_everyone_on_it():
+    p, ask = _record("розклад «Стандартний»")
+    assert ask is None and p.objects == [1] and p.own == ""
+
+
+async def test_change_for_the_account_goes_to_its_own_record():
+    p, _ = _record("Аня")
+    p.value = '{"from": "10:00"}'
+    [change] = await _changes_of(None, p)  # one record, one part: no read
+    assert change["object"] == {"own": "Аня"}
+    assert _head(SCHEDULES, p, change) == "вікно роботи · акаунт «Аня»"
 
 
 def test_shared_schedule_is_shown_without_asking():
     p, ask = _record("Петро", kind="read")
-    assert ask is None and p.objects == [1]
+    assert ask is None and p.objects == [1] and p.own == ""
     assert p.note == "Акаунт «Петро» — розклад «Стандартний»."
 
 
@@ -137,8 +164,8 @@ def test_account_in_another_case_comes_from_the_decision():
     assert question.criteria["1"] == "Стандартний (акаунт: Аня, Петро)"
     assert question.criteria["1@0"] == "акаунт Аня"
     answer = Answer("leadgen:object:0", DecisionType.CHOICE, "1@0", 0.9, DecisionProvider.FAKE, "")
-    _, ask = _record("Ані", decided=DecisionSet({"leadgen:object:0": answer}))
-    assert ask is not None and ask.text.startswith("«Вікно роботи» задає розклад «Стандартний»")
+    p, ask = _record("Ані", decided=DecisionSet({"leadgen:object:0": answer}))
+    assert ask is None and p.own == "Аня"
 
 
 def test_unsure_record_is_asked_with_its_kind_and_setting():

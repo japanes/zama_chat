@@ -564,8 +564,9 @@ async def _change(turn: Turn, catalog: Catalog, plans: list[Plan]) -> Reply:
 async def _changes_of(turn: Turn, p: Plan) -> list[dict[str, Any]]:
     """One change per record and part; «всім» / «усі» are the ones lead_gen has now."""
     key = p.field["key"]
+    own = {"own": p.own} if p.own else None  # the account's own record: lead_gen finds or makes it
     if p.objects != [ALL] and p.part != ALL:
-        obj = p.objects[0] if p.objects else None
+        obj = own or (p.objects[0] if p.objects else None)
         return [{"field": key, "object": obj, "part": p.part, "value": p.value}]
     obj = None if p.objects == [ALL] or not p.objects else p.objects[0]
     part = None if p.part in (None, ALL) else p.part
@@ -575,7 +576,7 @@ async def _changes_of(turn: Turn, p: Plan) -> list[dict[str, Any]]:
     return [
         {
             "field": key,
-            "object": (v.get("object") or {}).get("id"),
+            "object": own or (v.get("object") or {}).get("id"),
             "part": v.get("part"),
             "value": p.value,
         }
@@ -779,11 +780,14 @@ def _is_day(text: str) -> bool:
 
 def _head(catalog: Catalog, p: Plan, ch: dict[str, Any]) -> str:
     """«Ліміт на день · акаунт «Аня» · LinkedIn» of a change, by the catalog's names."""
-    kind = (catalog.target(p.field) or {}).get("label") or ""
+    target = catalog.target(p.field) or {}
+    kind = target.get("label") or ""
     names = {str(o["id"]): texts.record(kind, o["name"]) for o in catalog.objects(p.field)}
     parts = {str(x["code"]): str(x["label"]) for x in p.field.get("parts") or []}
     where = [p.field["label"]]
-    if ch.get("object") is not None:
+    if isinstance(ch.get("object"), dict):  # the account's own record
+        where.append(texts.record(target.get("used_by_label") or "", str(ch["object"]["own"])))
+    elif ch.get("object") is not None:
         where.append(names.get(str(ch["object"]), str(ch["object"])))
     if ch.get("part"):
         where.append(parts.get(str(ch["part"]), str(ch["part"])))

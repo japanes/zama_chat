@@ -189,6 +189,7 @@ class Plan:
     until: str = ""
     after: str = ""
     note: str = ""  # said before the answer: the account named is on this schedule
+    own: str = ""  # a change for the account named: its own record, lead_gen copies a shared one
 
 
 @dataclass
@@ -760,11 +761,19 @@ def _resolve_record(
 def _by_user(
     p: Plan, target: dict[str, Any], found: dict[str, Any], user: str, kind: str
 ) -> Ask | None:
-    """An account was named for a setting of its record (its schedule): say whose record
-    it is; a change of a record other accounts share waits for «so, for all of them»."""
+    """An account was named for a setting of its record (its schedule): the change is for that
+    account only — lead_gen gives it its own copy of a record other accounts share or of the
+    default one; a read says whose record it is; a return of a shared one waits for «so, for
+    all of them»."""
     user_kind = target.get("used_by_label") or ""
     others = [n for n in found.get("used_by") or [] if n != user]
-    if others and kind != "read":
+    shared = bool(others) or found["id"] == target.get("default")
+    if kind == "change":
+        p.own = user
+        if shared:
+            p.note = texts.own_record(user_kind, user, target["label"], found["name"])
+            return None
+    elif others and kind != "read":
         text = texts.shared_record(
             p.field["label"], target["label"], found["name"], user_kind, user, others
         )
