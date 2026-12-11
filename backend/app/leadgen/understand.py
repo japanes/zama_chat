@@ -611,19 +611,44 @@ def _said(name: str, words: list[str]) -> bool:
     )
 
 
+def _named(name: str, words: list[str]) -> bool:
+    """Looser than `_said`, to keep what the LLM took: a word of the name without its
+    ending is among `words` («Нічний» in «нічного», «ночного»)."""
+    words = [_fold(w.replace("і", "о")) for w in words]
+    stems = [
+        n[:-2] if len(n) > 5 else n[:-1] if len(n) > 2 else n
+        for n in _fold(_plain(name).replace("і", "о")).split()
+    ]
+    return any(w.startswith(stem) for stem in stems for w in words)
+
+
 def _account_said(item: Item, p: Plan, catalog: Catalog, text: str) -> None:
     """The LLM took the record from the dialog (the schedule chosen for the same request
     before) while the message itself names an account working by a record of the setting
     («…збір для Ані»): the message wins, so the bot says whose record it is and with whom
-    it is shared instead of changing it for all of them unasked."""
+    it is shared instead of changing it for all of them unasked. The message names neither
+    a record nor an account and the setting has a record by default (the schedule
+    «Стандартний»): the command is about that one, the dialog's is not carried over."""
+    if item.who in ("", ALL):
+        return
     objects = catalog.objects(p.field)
     found = _match_record(objects, item.who)
     words = _plain(text).split()
-    if found is None or _said(found["name"], words):
+    if found is not None and _said(found["name"], words):
         return
     users = [n for o in objects for n in o.get("used_by") or [] if _said(n, words)]
-    if len(users) == 1:
+    if found is not None and len(users) == 1:
         item.who = users[0]
+        return
+    target = catalog.target(p.field) or {}
+    if not users and _default(target, objects) and not _named(_record_word(item.who), words):
+        item.who = ""
+
+
+def _default(target: dict[str, Any], objects: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The record a command means when it names none (the schedule «Стандартний»)."""
+    ref = target.get("default")
+    return next((o for o in objects if ref is not None and o["id"] == ref), None)
 
 
 def _users(objects: list[dict[str, Any]]) -> dict[str, list[str]]:
@@ -693,8 +718,9 @@ def _resolve_record(
     label, users = p.field["label"], _users(objects)
     if not item.who:
         names = [o["name"] for o in objects]
-        if len(objects) == 1:
-            p.objects = [objects[0]["id"]]
+        default = _default(target, objects) if kind == "change" else None
+        if len(objects) == 1 or default is not None:
+            p.objects = [(default or objects[0])["id"]]
         elif kind == "change":
             choices = [*names, texts.TO_ALL] if names else []
             return _ask(texts.for_whom(label, target["label"], names, users), choices)

@@ -79,6 +79,7 @@ SCHEDULES = Catalog(
                     },
                     {"id": 2, "name": "Нічний", "kind": "розклад", "used_by": ["Олег"]},
                 ],
+                "default": 1,
             }
         ],
     }
@@ -125,7 +126,7 @@ def test_russian_spelling_names_the_record_and_the_account():
     assert ask is None and p.objects == [1]
     p, ask = _record("Олєг")
     assert ask is None and p.objects == [2] and p.note == "Акаунт «Олег» — розклад «Нічний»."
-    assert _said("Стандартный", "сделай вихідним 14.12") == "Стандартный"  # no account named
+    assert _said("Стандартный", "14.12 выходной у стандартного") == "Стандартный"
     assert _said("Стандартний", "окно работы для Олега") == "Олег"
 
 
@@ -167,9 +168,31 @@ def test_account_in_the_message_beats_the_record_taken_from_the_dialog():
 
 def test_record_named_or_no_account_in_the_message_stays():
     assert _said("Стандартний", "розклад «Стандартний»") == "Стандартний"
-    assert _said("Стандартний", "Відправка") == "Стандартний"
+    assert _said("Нічний", "вікно роботи нічного розкладу") == "Нічний"
+    assert _said("Нічний", "окно работы ночного расписания") == "Нічний"
     assert _said("Стандартний", "для Ані і Петра") == "Стандартний"  # two: the dialog's stays
     assert _said("Аня", "для Петра") == "Аня"  # not a record: the record question handles it
+
+
+def test_record_from_the_dialog_gives_way_to_the_default():
+    """«Сделать выходными днями 14 и 15 декабря»: no schedule, no account in the message —
+    the default schedule, whatever the dialog had; no question."""
+    text = "Сделать выходными днями 14 и 15 декабря 2026 года."
+    assert _said("Стандартный", text) == ""
+    assert _said("Нічний", text) == ""
+    assert _said("Олег", "Відправка") == ""
+    p, ask = _record("")
+    assert ask is None and p.objects == [1]
+    p, ask = _record("", kind="read")  # «покажи»: every schedule
+    assert ask is None and p.objects == []
+
+
+def test_without_a_default_the_record_from_the_dialog_stays():
+    data = {**SCHEDULES.targets["schedule"], "default": None}
+    catalog = Catalog({"fields": [SCHEDULES.fields["schedule.window"]], "targets": [data]})
+    item = Item(who="Нічний")
+    _account_said(item, Plan(catalog.fields["schedule.window"], [], None, None), catalog, "і 14.12")
+    assert item.who == "Нічний"
 
 
 # --- the answer to the bot's question goes into the command it asked about -----------------
