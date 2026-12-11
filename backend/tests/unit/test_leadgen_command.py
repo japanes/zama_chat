@@ -117,6 +117,18 @@ def test_button_with_the_kind_names_the_record():
     assert ask is None and p.objects == [1] and p.note == ""
 
 
+def test_russian_spelling_names_the_record_and_the_account():
+    """«Сделать выходными 14 и 15 декабря»: the LLM writes «Стандартный» for «Стандартний»."""
+    p, ask = _record("Стандартный")
+    assert ask is None and p.objects == [1]
+    p, ask = _record("розклад «Стандартный»")  # the button's form
+    assert ask is None and p.objects == [1]
+    p, ask = _record("Олєг")
+    assert ask is None and p.objects == [2] and p.note == "Акаунт «Олег» — розклад «Нічний»."
+    assert _said("Стандартный", "сделай вихідним 14.12") == "Стандартный"  # no account named
+    assert _said("Стандартний", "окно работы для Олега") == "Олег"
+
+
 def test_account_in_another_case_comes_from_the_decision():
     item = Item(who="Ані")
     plan_ = Plan(SCHEDULES.fields["schedule.window"], [], None, None)

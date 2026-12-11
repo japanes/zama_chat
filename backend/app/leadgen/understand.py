@@ -479,6 +479,15 @@ def _plain(text: str) -> str:
     return " ".join(re.sub(r"[^\w\s]", " ", text.casefold()).split())
 
 
+# one letter in Ukrainian and Russian spelling of a name: the LLM writes «Стандартный»
+# for the schedule «Стандартний», «Михеева» for «Михеєв»
+_ONE_LETTER = str.maketrans("ыіїэєёґ", "иииееег")
+
+
+def _fold(word: str) -> str:
+    return word.casefold().translate(_ONE_LETTER)
+
+
 def _same_words(said: list[str], label: list[str]) -> bool:
     return len(said) == len(label) and all(
         a == b or difflib.SequenceMatcher(None, a, b).ratio() >= WORD_MATCH
@@ -574,19 +583,19 @@ def _record_word(who: str) -> str:
 
 
 def _match_record(objects: list[dict[str, Any]], who: str) -> dict[str, Any] | None:
-    word = _record_word(who)
+    word = _fold(_record_word(who))
     for o in objects:
-        if str(o["id"]) == who or o["name"].casefold() == word:
+        if str(o["id"]) == who or _fold(o["name"]) == word:
             return o
     return None
 
 
 def _match_user(objects: list[dict[str, Any]], who: str) -> tuple[dict[str, Any], str] | None:
     """The record a named account works by («вікно роботи для Ані» — Аня's schedule)."""
-    word = _record_word(who)
+    word = _fold(_record_word(who))
     for o in objects:
         for name in o.get("used_by") or []:
-            if name.casefold() == word:
+            if _fold(name) == word:
                 return o, name
     return None
 
@@ -594,11 +603,11 @@ def _match_user(objects: list[dict[str, Any]], who: str) -> tuple[dict[str, Any]
 def _said(name: str, words: list[str]) -> bool:
     """`name` is among the message's `words` in any grammatical case: each of its words
     begins one of them, its last letter aside («Ані», «Петру» for «Аня», «Петро»; і and о
-    are one letter here: «збору» for «Збір»)."""
-    words = [w.replace("і", "о") for w in words]
+    are one letter here: «збору» for «Збір»; Russian spelling too: «Михеева» for «Михеєв»)."""
+    words = [_fold(w.replace("і", "о")) for w in words]
     return all(
         any(w.startswith(n[:-1] if len(n) > 2 else n) and len(w) <= len(n) + 3 for w in words)
-        for n in _plain(name).replace("і", "о").split()
+        for n in _fold(_plain(name).replace("і", "о")).split()
     )
 
 
